@@ -181,7 +181,9 @@ async function autoSeedDatabase() {
 }
 
 if (process.env.SKIP_AUTO_SEED !== 'true') {
+  if (process.env.AUTO_SEED === 'true') {
   autoSeedDatabase();
+}
 }
 
 // Middleware
