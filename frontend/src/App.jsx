@@ -63,16 +63,17 @@ function App() {
         <Routes>
           {/* Public Routes */}
           <Route path="/login" element={!token ? <LoginPage /> : <Navigate to="/" replace />} />
-          <Route path="/qr-menu" element={<QRMenu />} />
+          {/* <Route path="/qr-menu" element={<QRMenu />} /> */}
           
-          {/* Protected Routes */}
+          {/* Protected Routes — only products & corresponding section enabled for now */}
           <Route element={<PrivateRoute />}>
             <Route path="/" element={<POSInterface />} />
+            <Route path="/inventory" element={<ProductManagement />} />
+            {/* Hidden for now
             <Route path="/tables" element={<TableManagement />} />
             <Route path="/kitchen" element={<KitchenDisplay />} />
             <Route path="/shift-drawer" element={<ShiftClosing />} />
             <Route path="/recipes" element={<RecipeManagement />} />
-            <Route path="/inventory" element={<ProductManagement />} />
             <Route path="/stock-procurement" element={<StockEntry />} />
             <Route path="/sales-return" element={<SalesReturn />} />
             <Route path="/purchase-return" element={<PurchaseReturn />} />
@@ -87,6 +88,7 @@ function App() {
             <Route path="/accounts-payable" element={<AccountsPayable />} />
             <Route path="/accounts-payable/ledger/:id" element={<APLedgerView />} />
             <Route path="/settings" element={<Settings />} />
+            */}
           </Route>
 
           {/* Catch-all */}

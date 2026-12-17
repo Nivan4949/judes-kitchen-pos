@@ -9,32 +9,33 @@ const Sidebar = ({ isOpen, onClose }: { isOpen: boolean, onClose: () => void }) 
 
   const menuItems = [
     { icon: <ShoppingBag size={22} />, label: 'POS Billing', path: '/', roles: ['ADMIN', 'MANAGER', 'CASHIER', 'WAITER'], permissionKey: 'POS' },
-    { icon: <LayoutGrid size={22} />, label: 'Table Floor', path: '/tables', roles: ['ADMIN', 'MANAGER', 'CASHIER', 'WAITER'], permissionKey: 'TABLES' },
-    { icon: <ChefHat size={22} />, label: 'Kitchen KDS', path: '/kitchen', roles: ['ADMIN', 'MANAGER', 'KITCHEN'], permissionKey: 'KITCHEN' },
-    { icon: <Coins size={22} />, label: 'Shift Drawer', path: '/shift-drawer', roles: ['ADMIN', 'MANAGER', 'CASHIER'], permissionKey: 'SHIFT' },
-    { icon: <Package size={22} />, label: 'Recipe Matrix', path: '/recipes', roles: ['ADMIN', 'MANAGER'], permissionKey: 'RECIPES' },
-    { icon: <LayoutDashboard size={22} />, label: 'Cloud Dashboard', path: '/admin/dashboard', roles: ['ADMIN'], permissionKey: 'DASHBOARD' },
+    // Hidden for now — only products and its corresponding section are enabled
+    // { icon: <LayoutGrid size={22} />, label: 'Table Floor', path: '/tables', roles: ['ADMIN', 'MANAGER', 'CASHIER', 'WAITER'], permissionKey: 'TABLES' },
+    // { icon: <ChefHat size={22} />, label: 'Kitchen KDS', path: '/kitchen', roles: ['ADMIN', 'MANAGER', 'KITCHEN'], permissionKey: 'KITCHEN' },
+    // { icon: <Coins size={22} />, label: 'Shift Drawer', path: '/shift-drawer', roles: ['ADMIN', 'MANAGER', 'CASHIER'], permissionKey: 'SHIFT' },
+    // { icon: <Package size={22} />, label: 'Recipe Matrix', path: '/recipes', roles: ['ADMIN', 'MANAGER'], permissionKey: 'RECIPES' },
+    // { icon: <LayoutDashboard size={22} />, label: 'Cloud Dashboard', path: '/admin/dashboard', roles: ['ADMIN'], permissionKey: 'DASHBOARD' },
     { icon: <Package size={22} />, label: 'Inventory Management', path: '/inventory', roles: ['ADMIN', 'MANAGER'], permissionKey: 'INVENTORY' },
-    { icon: <Package size={22} />, label: 'Stock Procurement', path: '/stock-procurement', roles: ['ADMIN', 'MANAGER'], permissionKey: 'PROCUREMENT' },
+    // { icon: <Package size={22} />, label: 'Stock Procurement', path: '/stock-procurement', roles: ['ADMIN', 'MANAGER'], permissionKey: 'PROCUREMENT' },
     // { icon: <BarChart3 size={22} />, label: 'Accounts Payable', path: '/accounts-payable', roles: ['ADMIN', 'MANAGER'], permissionKey: 'AP' },
     // { icon: <TrendingDown size={22} />, label: 'Sales Return', path: '/sales-return', roles: ['ADMIN', 'MANAGER', 'CASHIER'], permissionKey: 'SALES_RETURN' },
     // { icon: <Plus size={22} />, label: 'Purchase Return', path: '/purchase-return', roles: ['ADMIN', 'MANAGER'], permissionKey: 'PURCHASE_RETURN' },
-    { icon: <Truck size={22} />, label: 'Supplier Registry', path: '/suppliers', roles: ['ADMIN', 'MANAGER'], permissionKey: 'SUPPLIERS' },
-    { icon: <Users size={22} />, label: 'Customer Network', path: '/customers', roles: ['ADMIN', 'MANAGER', 'CASHIER'], permissionKey: 'CUSTOMERS' },
-    { icon: <BarChart3 size={22} />, label: 'Financial Reports', path: '/reports', roles: ['ADMIN', 'MANAGER'], permissionKey: 'REPORTS' },
-    { icon: <LayoutDashboard size={22} />, label: 'Daily Expenses', path: '/expenses', roles: ['ADMIN', 'MANAGER'], permissionKey: 'EXPENSES' },
-    { icon: <Clock size={22} />, label: 'Staff Activity', path: '/admin/staff-activity', roles: ['ADMIN'], permissionKey: 'DEVICES' },
-    { icon: <Settings size={22} />, label: 'Settings', path: '/settings', roles: ['ADMIN', 'MANAGER', 'CASHIER'], permissionKey: 'SETTINGS' },
+    // { icon: <Truck size={22} />, label: 'Supplier Registry', path: '/suppliers', roles: ['ADMIN', 'MANAGER'], permissionKey: 'SUPPLIERS' },
+    // { icon: <Users size={22} />, label: 'Customer Network', path: '/customers', roles: ['ADMIN', 'MANAGER', 'CASHIER'], permissionKey: 'CUSTOMERS' },
+    // { icon: <BarChart3 size={22} />, label: 'Financial Reports', path: '/reports', roles: ['ADMIN', 'MANAGER'], permissionKey: 'REPORTS' },
+    // { icon: <LayoutDashboard size={22} />, label: 'Daily Expenses', path: '/expenses', roles: ['ADMIN', 'MANAGER'], permissionKey: 'EXPENSES' },
+    // { icon: <Clock size={22} />, label: 'Staff Activity', path: '/admin/staff-activity', roles: ['ADMIN'], permissionKey: 'DEVICES' },
+    // { icon: <Settings size={22} />, label: 'Settings', path: '/settings', roles: ['ADMIN', 'MANAGER', 'CASHIER'], permissionKey: 'SETTINGS' },
   ];
 
   const filteredMenu = menuItems.filter(item => {
     // 1. Admins always see everything
     if (user?.role?.toUpperCase() === 'ADMIN') return true;
-    
+
     // 2. If granular permissions exist (even if it's an empty object {}), 
     // it becomes the ABSOLUTE source of truth.
     if (user?.permissions !== undefined && user?.permissions !== null && typeof user.permissions === 'object') {
-        return user.permissions[item.permissionKey] === true;
+      return user.permissions[item.permissionKey] === true;
     }
 
     // 3. Fallback for Legacy Users (where permissions field is null in DB)
@@ -46,7 +47,7 @@ const Sidebar = ({ isOpen, onClose }: { isOpen: boolean, onClose: () => void }) 
     <>
       {/* Mobile Overlay */}
       {isOpen && (
-        <div 
+        <div
           className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] md:hidden"
           onClick={onClose}
         />
@@ -77,10 +78,9 @@ const Sidebar = ({ isOpen, onClose }: { isOpen: boolean, onClose: () => void }) 
             <NavLink
               key={item.path}
               to={item.path}
-              onClick={() => { if(window.innerWidth < 1024) onClose(); }}
+              onClick={() => { if (window.innerWidth < 1024) onClose(); }}
               className={({ isActive }) =>
-                `flex items-center gap-4 px-4 py-3 rounded-xl transition-all ${
-                  isActive ? 'bg-brand-primary text-white shadow-lg shadow-brand-primary/20' : 'hover:bg-white/10 hover:text-white'
+                `flex items-center gap-4 px-4 py-3 rounded-xl transition-all ${isActive ? 'bg-brand-primary text-white shadow-lg shadow-brand-primary/20' : 'hover:bg-white/10 hover:text-white'
                 }`
               }
             >
@@ -91,7 +91,7 @@ const Sidebar = ({ isOpen, onClose }: { isOpen: boolean, onClose: () => void }) 
         </nav>
 
         <div className="p-4 border-t border-brand-primary/30">
-          <button 
+          <button
             onClick={() => { logout(); onClose(); }}
             className="w-full flex items-center gap-4 px-4 py-3 rounded-xl hover:bg-red-500/10 hover:text-red-500 transition-all text-sm font-bold uppercase tracking-wider"
           >
