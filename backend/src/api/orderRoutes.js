@@ -180,22 +180,43 @@ router.post('/', auth(['ADMIN', 'MANAGER', 'CASHIER', 'WAITER']), async (req, re
     }
 
     const orderCreatedAt = new Date();
+    let inventoryLogs = [];
 
     const order = await prisma.$transaction(async (tx) => {
-      // 1. PRE-FETCH PRODUCTS, INVOICE CHECK, AND DAILY ORDER NO IN PARALLEL
+      // 1. PRE-FETCH PRODUCTS (without heavy base64 images), INVOICE SEQ/CHECK, AND DAILY ORDER NO IN PARALLEL
       const productIds = [...new Set(orderItems.map(item => item.productId || item.id))];
-      const [productsFromDb, existingNum, orderNo] = await Promise.all([
-        tx.product.findMany({ where: { id: { in: productIds } } }),
+      const [productsFromDb, invoiceLookup, orderNo] = await Promise.all([
+        tx.product.findMany({
+          where: { id: { in: productIds } },
+          select: {
+            id: true,
+            name: true,
+            barcode: true,
+            sellingPrice: true,
+            mrp: true,
+            gstRate: true,
+            unit: true,
+            recipe: true,
+            foodType: true
+          }
+        }),
         clientInvoiceNo
           ? tx.order.findUnique({ where: { invoiceNo: String(clientInvoiceNo) }, select: { id: true } })
-          : Promise.resolve(null),
+          : tx.$queryRaw`
+              SELECT MAX(CAST("invoiceNo" AS INTEGER)) as "maxNum" 
+              FROM "Order" 
+              WHERE "invoiceNo" ~ '^[0-9]+$' AND "invoiceNo" NOT LIKE '9%'
+            `,
         getNextOrderNo(tx, orderCreatedAt)
       ]);
       const productMap = new Map(productsFromDb.map(p => [p.id, p]));
 
       // 2. Determine Invoice Number (Trust Client first, Fallback to Server Seq)
       let invoiceNo = clientInvoiceNo;
-      if (!clientInvoiceNo || existingNum) {
+      if (!clientInvoiceNo) {
+        const maxNum = Number(invoiceLookup[0]?.maxNum) || 99;
+        invoiceNo = (maxNum + 1).toString();
+      } else if (invoiceLookup) {
         const rawMax = await tx.$queryRaw`
           SELECT MAX(CAST("invoiceNo" AS INTEGER)) as "maxNum" 
           FROM "Order" 
@@ -291,23 +312,18 @@ router.post('/', auth(['ADMIN', 'MANAGER', 'CASHIER', 'WAITER']), async (req, re
         product: productMap.get(oi.productId) || null
       }));
 
-      // 5. Stock Updates, Recipe deductions, Table, Customer, Expense & KOT updates (single parallel batch)
-      const inventoryLogs = [];
+      // 5. Stock Updates (single bulk query), Recipe deductions, Table, Customer, Expense & KOT updates
+      inventoryLogs = [];
       const postCreateTasks = [];
       const recipeDeductMap = {};
+      const productDeductMap = {};
 
       for (const item of orderItems) {
         const pid = item.productId || item.id;
         const qty = Number(item.quantity) || 0;
         const p = productMap.get(pid);
 
-        postCreateTasks.push(
-          tx.$executeRaw`
-            UPDATE "Product" 
-            SET "stockQuantity" = "stockQuantity" - ${qty} 
-            WHERE id = ${pid}
-          `
-        );
+        productDeductMap[pid] = (productDeductMap[pid] || 0) + qty;
 
         inventoryLogs.push({
           productId: pid,
@@ -328,8 +344,17 @@ router.post('/', auth(['ADMIN', 'MANAGER', 'CASHIER', 'WAITER']), async (req, re
         }
       }
 
-      if (inventoryLogs.length > 0) {
-        postCreateTasks.push(tx.inventoryLog.createMany({ data: inventoryLogs }));
+      const deductIds = Object.keys(productDeductMap);
+      const deductQtys = deductIds.map(pid => productDeductMap[pid]);
+      if (deductIds.length > 0) {
+        postCreateTasks.push(
+          tx.$executeRaw`
+            UPDATE "Product" AS p
+            SET "stockQuantity" = p."stockQuantity" - v.qty
+            FROM (SELECT unnest(${deductIds}::text[]) AS id, unnest(${deductQtys}::double precision[]) AS qty) AS v
+            WHERE p.id = v.id
+          `
+        );
       }
 
       for (const [rawId, totalDeduct] of Object.entries(recipeDeductMap)) {
@@ -420,7 +445,7 @@ router.post('/', auth(['ADMIN', 'MANAGER', 'CASHIER', 'WAITER']), async (req, re
     console.log(`[Order API] Success! Processed in ${Date.now() - startTime}ms`);
     res.json(order);
 
-    // Non-blocking post-commit side effects (Socket events & Staff Activity log)
+    // Non-blocking post-commit side effects (Socket events, Inventory audit log & Staff Activity log)
     const io = req.app.get('io');
     if (io) {
       io.emit('INVENTORY_UPDATE', { items: orderItems });
@@ -428,6 +453,11 @@ router.post('/', auth(['ADMIN', 'MANAGER', 'CASHIER', 'WAITER']), async (req, re
       if (order.status === 'COMPLETED') {
         io.emit('KOT_STATUS_UPDATED', { orderId: order.id });
       }
+    }
+
+    if (inventoryLogs.length > 0) {
+      prisma.inventoryLog.createMany({ data: inventoryLogs })
+        .catch((err) => console.error('[Order API] Non-blocking inventory log failed:', err.message));
     }
 
     if (req.user?.id) {
