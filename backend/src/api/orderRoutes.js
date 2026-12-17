@@ -179,32 +179,31 @@ router.post('/', auth(['ADMIN', 'MANAGER', 'CASHIER', 'WAITER']), async (req, re
       }
     }
 
+    const orderCreatedAt = new Date();
+
     const order = await prisma.$transaction(async (tx) => {
-      // 1. PRE-FETCH ALL PRODUCTS IN ONE GO (HUGE Performance Gain)
+      // 1. PRE-FETCH PRODUCTS, INVOICE CHECK, AND DAILY ORDER NO IN PARALLEL
       const productIds = [...new Set(orderItems.map(item => item.productId || item.id))];
-      const productsFromDb = await tx.product.findMany({
-        where: { id: { in: productIds } }
-      });
+      const [productsFromDb, existingNum, orderNo] = await Promise.all([
+        tx.product.findMany({ where: { id: { in: productIds } } }),
+        clientInvoiceNo
+          ? tx.order.findUnique({ where: { invoiceNo: String(clientInvoiceNo) }, select: { id: true } })
+          : Promise.resolve(null),
+        getNextOrderNo(tx, orderCreatedAt)
+      ]);
       const productMap = new Map(productsFromDb.map(p => [p.id, p]));
 
       // 2. Determine Invoice Number (Trust Client first, Fallback to Server Seq)
       let invoiceNo = clientInvoiceNo;
-      
-      const existingNum = await tx.order.findUnique({ where: { invoiceNo: String(clientInvoiceNo) } });
       if (!clientInvoiceNo || existingNum) {
-          // If client provided no number or it's already taken, calculate next safe one
-          const rawMax = await tx.$queryRaw`
-            SELECT MAX(CAST("invoiceNo" AS INTEGER)) as "maxNum" 
-            FROM "Order" 
-            WHERE "invoiceNo" ~ '^[0-9]+$' AND "invoiceNo" NOT LIKE '9%'
-          `;
-          const maxNum = Number(rawMax[0]?.maxNum) || 99;
-          invoiceNo = (maxNum + 1).toString();
+        const rawMax = await tx.$queryRaw`
+          SELECT MAX(CAST("invoiceNo" AS INTEGER)) as "maxNum" 
+          FROM "Order" 
+          WHERE "invoiceNo" ~ '^[0-9]+$' AND "invoiceNo" NOT LIKE '9%'
+        `;
+        const maxNum = Number(rawMax[0]?.maxNum) || 99;
+        invoiceNo = (maxNum + 1).toString();
       }
-
-      // Calculate order number starting from 1 every working day
-      const orderCreatedAt = new Date();
-      const orderNo = await getNextOrderNo(tx, orderCreatedAt);
 
       // 3. Validation
       for (const item of orderItems) {
@@ -283,12 +282,18 @@ router.post('/', auth(['ADMIN', 'MANAGER', 'CASHIER', 'WAITER']), async (req, re
 
       const newOrder = await tx.order.create({
         data: orderBaseData,
-        include: { orderItems: { include: { product: true } }, payments: true }
+        include: { orderItems: true, payments: true }
       });
 
-      // 5. Stock Updates & Recipe deductions (Optimized parallel batching)
+      // Attach pre-fetched product objects in memory to avoid an extra DB join
+      newOrder.orderItems = newOrder.orderItems.map((oi) => ({
+        ...oi,
+        product: productMap.get(oi.productId) || null
+      }));
+
+      // 5. Stock Updates, Recipe deductions, Table, Customer, Expense & KOT updates (single parallel batch)
       const inventoryLogs = [];
-      const stockUpdatePromises = [];
+      const postCreateTasks = [];
       const recipeDeductMap = {};
 
       for (const item of orderItems) {
@@ -296,7 +301,7 @@ router.post('/', auth(['ADMIN', 'MANAGER', 'CASHIER', 'WAITER']), async (req, re
         const qty = Number(item.quantity) || 0;
         const p = productMap.get(pid);
 
-        stockUpdatePromises.push(
+        postCreateTasks.push(
           tx.$executeRaw`
             UPDATE "Product" 
             SET "stockQuantity" = "stockQuantity" - ${qty} 
@@ -323,115 +328,116 @@ router.post('/', auth(['ADMIN', 'MANAGER', 'CASHIER', 'WAITER']), async (req, re
         }
       }
 
-      const recipeUpdatePromises = Object.entries(recipeDeductMap).map(([rawId, totalDeduct]) =>
-        tx.rawMaterial.update({
-          where: { id: rawId },
-          data: { stockQuantity: { decrement: totalDeduct } }
-        })
-      );
+      if (inventoryLogs.length > 0) {
+        postCreateTasks.push(tx.inventoryLog.createMany({ data: inventoryLogs }));
+      }
 
-      await Promise.all([
-        ...stockUpdatePromises,
-        inventoryLogs.length > 0 ? tx.inventoryLog.createMany({ data: inventoryLogs }) : Promise.resolve(),
-        ...recipeUpdatePromises
-      ]);
+      for (const [rawId, totalDeduct] of Object.entries(recipeDeductMap)) {
+        postCreateTasks.push(
+          tx.rawMaterial.update({
+            where: { id: rawId },
+            data: { stockQuantity: { decrement: totalDeduct } }
+          })
+        );
+      }
 
       // 6. Manage Dining Table Status
       if (tableId && orderType === 'Dine-in') {
-        if (isPaid) {
-          // Free table since it is paid
-          await tx.table.update({
+        postCreateTasks.push(
+          tx.table.update({
             where: { id: tableId },
-            data: {
-              status: 'FREE',
-              currentOrderId: null,
-              runningOrderAmount: 0,
-              occupiedAt: null
-            }
-          });
-        } else {
-          // Table occupied with active running order
-          await tx.table.update({
-            where: { id: tableId },
-            data: {
-              status: 'OCCUPIED',
-              currentOrderId: newOrder.id,
-              runningOrderAmount: grandTotal,
-              occupiedAt: new Date()
-            }
-          });
-        }
+            data: isPaid
+              ? {
+                  status: 'FREE',
+                  currentOrderId: null,
+                  runningOrderAmount: 0,
+                  occupiedAt: null
+                }
+              : {
+                  status: 'OCCUPIED',
+                  currentOrderId: newOrder.id,
+                  runningOrderAmount: grandTotal,
+                  occupiedAt: new Date()
+                }
+          })
+        );
       }
 
-      // 7. Record Staff Activity
-      if (req.user?.id) {
-        await tx.userActivity.create({
-          data: {
-            userId: req.user.id,
-            type: 'SALE'
-          }
-        });
-      }
-
-      // 8. Update Customer Loyalty & Credit Balances
+      // 7. Update Customer Loyalty & Credit Balances
       if (customerId) {
-        await tx.customer.update({
-          where: { id: customerId },
-          data: {
-            loyaltyPoints: { increment: loyaltyPointsEarned - (loyaltyPointsRedeemed || 0) },
-            totalSpent: { increment: Number(grandTotal) },
-            creditBalance: { increment: Number(balance) || 0 },
-            lastPurchaseDate: new Date()
-          }
-        });
+        postCreateTasks.push(
+          tx.customer.update({
+            where: { id: customerId },
+            data: {
+              loyaltyPoints: { increment: loyaltyPointsEarned - (loyaltyPointsRedeemed || 0) },
+              totalSpent: { increment: Number(grandTotal) },
+              creditBalance: { increment: Number(balance) || 0 },
+              lastPurchaseDate: new Date()
+            }
+          })
+        );
       }
 
-      // 9. Auto-log Manual Discount as Expense
+      // 8. Auto-log Manual Discount as Expense
       if (manualDiscount && manualDiscount > 0) {
-        let discountCat = await tx.expenseCategory.findUnique({
-          where: { name: 'Discount' }
-        });
-        if (!discountCat) {
-          discountCat = await tx.expenseCategory.create({
-            data: { name: 'Discount' }
-          });
-        }
-        await tx.expense.create({
-          data: {
-            type: 'Discount',
-            amount: Number(manualDiscount),
-            description: `Checkout discount for Invoice ${invoiceNo}`
-          }
-        });
+        postCreateTasks.push(
+          (async () => {
+            await tx.expenseCategory.upsert({
+              where: { name: 'Discount' },
+              update: {},
+              create: { name: 'Discount' }
+            });
+            await tx.expense.create({
+              data: {
+                type: 'Discount',
+                amount: Number(manualDiscount),
+                description: `Checkout discount for Invoice ${invoiceNo}`
+              }
+            });
+          })()
+        );
       }
 
-      // 10. Auto-close KOTs if the order is settled/completed
-      if (newOrder.status === 'COMPLETED') {
-        await tx.kOT.updateMany({
-          where: { orderId: newOrder.id },
-          data: { status: 'SERVED' }
-        });
-        await tx.kOTItem.updateMany({
-          where: { kot: { orderId: newOrder.id } },
-          data: { status: 'SERVED' }
-        });
+      // 9. Auto-close KOTs if the order is settled/completed and actually had KOTs
+      if (newOrder.status === 'COMPLETED' && Number(kotCount) > 0) {
+        postCreateTasks.push(
+          tx.kOT.updateMany({
+            where: { orderId: newOrder.id },
+            data: { status: 'SERVED' }
+          }),
+          tx.kOTItem.updateMany({
+            where: { kot: { orderId: newOrder.id } },
+            data: { status: 'SERVED' }
+          })
+        );
       }
 
-      // 11. Socket Events
-      const io = req.app.get('io');
-      if (io) {
-        io.emit('INVENTORY_UPDATE', { items: orderItems });
-        io.emit('ORDER_CREATED', newOrder);
-        if (newOrder.status === 'COMPLETED') {
-          io.emit('KOT_STATUS_UPDATED', { orderId: newOrder.id });
-        }
-      }
+      await Promise.all(postCreateTasks);
 
       return newOrder;
     }, { timeout: 15000 });
 
     console.log(`[Order API] Success! Processed in ${Date.now() - startTime}ms`);
     res.json(order);
+
+    // Non-blocking post-commit side effects (Socket events & Staff Activity log)
+    const io = req.app.get('io');
+    if (io) {
+      io.emit('INVENTORY_UPDATE', { items: orderItems });
+      io.emit('ORDER_CREATED', order);
+      if (order.status === 'COMPLETED') {
+        io.emit('KOT_STATUS_UPDATED', { orderId: order.id });
+      }
+    }
+
+    if (req.user?.id) {
+      prisma.userActivity.create({
+        data: {
+          userId: req.user.id,
+          type: 'SALE'
+        }
+      }).catch((err) => console.error('[Order API] Non-blocking activity log failed:', err.message));
+    }
   } catch (error) {
     const elapsed = Date.now() - startTime;
     console.error(`[Order API] FAILED after ${elapsed}ms:`, error);

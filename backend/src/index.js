@@ -219,42 +219,7 @@ app.use('/api/tables', require('./api/tableRoutes'));
 app.use('/api/kots', require('./api/kotRoutes'));
 app.use('/api/shifts', require('./api/shiftRoutes'));
 app.use('/api/restaurant-settings', require('./api/settingsRoutes'));
-
-// Health Checks
-app.get('/health', (req, res) => {
-  const dbUrl = process.env.DATABASE_URL || '';
-  const maskedDbUrl = dbUrl.replace(/:([^:@]+)@/, ':****@');
-  res.json({ 
-    status: 'ok', 
-    message: 'POS Billing System API is running on Vercel',
-    dbUrl: maskedDbUrl
-  });
-});
-
-app.get('/api/health', (req, res) => {
-  const dbUrl = process.env.DATABASE_URL || '';
-  const maskedDbUrl = dbUrl.replace(/:([^:@]+)@/, ':****@');
-  res.json({ 
-    status: 'ok', 
-    message: 'API with prefix is active',
-    dbUrl: maskedDbUrl
-  });
-});
-
-// Manual/Vercel Cron Backup Trigger
-app.get('/api/backup/trigger', (req, res) => {
-  const { exec } = require('child_process');
-  const path = require('path');
-  const backupScript = path.join(__dirname, '../scripts/backup.js');
-  
-  exec(`node "${backupScript}"`, (error, stdout, stderr) => {
-    if (error) {
-      console.error(`Backup trigger failed: ${error.message}`);
-      return res.status(500).json({ status: 'error', message: 'Backup failed', details: error.message });
-    }
-    res.json({ status: 'ok', message: 'Backup triggered successfully', output: stdout });
-  });
-});
+app.use('/api/backup', require('./api/backupRoutes'));
 
 // Socket.io & Local Cron initialization (Conditional for Local Dev)
 let io;
