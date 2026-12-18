@@ -1062,9 +1062,17 @@ router.get('/shop-close/preview', auth(['ADMIN', 'MANAGER']), async (req, res) =
 router.post('/shop-close', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const result = await prisma.$transaction(async (tx) => {
-      // 1. Fetch all finished products with positive stock
+      // 1. Fetch all finished products with positive stock (only needed fields)
       const productsToClear = await tx.product.findMany({
-        where: { stockQuantity: { gt: 0 } }
+        where: { stockQuantity: { gt: 0 } },
+        select: {
+          id: true,
+          name: true,
+          stockQuantity: true,
+          unit: true,
+          purchasePrice: true,
+          sellingPrice: true
+        }
       });
 
       if (productsToClear.length === 0) {
@@ -1076,9 +1084,10 @@ router.post('/shop-close', auth(['ADMIN', 'MANAGER']), async (req, res) => {
         };
       }
 
-      // 2. Calculate wasted stock expense details
+      // 2. Calculate wasted stock expense details & prepare bulk inventory logs
       let totalWastedStockExpense = 0;
       const descriptionLines = [];
+      const inventoryLogs = [];
 
       for (const prod of productsToClear) {
         const cost = prod.purchasePrice || prod.sellingPrice || 0;
@@ -1086,36 +1095,39 @@ router.post('/shop-close', auth(['ADMIN', 'MANAGER']), async (req, res) => {
         totalWastedStockExpense += lineTotal;
         descriptionLines.push(`${prod.name} (${prod.stockQuantity} ${prod.unit || 'pcs'} @ ₹${cost.toFixed(2)}) = ₹${lineTotal.toFixed(2)}`);
 
-        // Log inventory movement for each cleared product
-        await tx.inventoryLog.create({
-          data: {
-            productId: prod.id,
-            type: 'SHOP_CLOSE_CLEARANCE',
-            quantity: -prod.stockQuantity,
-            reason: `Shop Close stock clearance: ${prod.stockQuantity} pcs wasted`
-          }
+        inventoryLogs.push({
+          productId: prod.id,
+          type: 'SHOP_CLOSE_CLEARANCE',
+          quantity: -prod.stockQuantity,
+          reason: `Shop Close stock clearance: ${prod.stockQuantity} ${prod.unit || 'pcs'} wasted`
         });
       }
 
-      // 3. Reset ALL finished products stock to 0 (Raw Materials remain completely untouched)
-      await tx.product.updateMany({
-        where: { stockQuantity: { gt: 0 } },
-        data: { stockQuantity: 0 }
-      });
+      // 3. Execute bulk inventory logs, product stock reset, and wasted stock expense in parallel
+      const tasks = [
+        tx.inventoryLog.createMany({ data: inventoryLogs }),
+        tx.product.updateMany({
+          where: { stockQuantity: { gt: 0 } },
+          data: { stockQuantity: 0 }
+        })
+      ];
 
-      // 4. Create Wasted Stock Expense record
-      let expenseRecord = null;
       if (totalWastedStockExpense > 0) {
         const fullDesc = `Shop Close Stock Clearance:\n` + descriptionLines.join('\n');
-        expenseRecord = await tx.expense.create({
-          data: {
-            type: 'Wasted Stock',
-            amount: totalWastedStockExpense,
-            description: fullDesc,
-            date: new Date()
-          }
-        });
+        tasks.push(
+          tx.expense.create({
+            data: {
+              type: 'Wasted Stock',
+              amount: totalWastedStockExpense,
+              description: fullDesc,
+              date: new Date()
+            }
+          })
+        );
       }
+
+      const results = await Promise.all(tasks);
+      const expenseRecord = totalWastedStockExpense > 0 ? results[2] : null;
 
       return {
         clearedCount: productsToClear.length,
@@ -1123,7 +1135,7 @@ router.post('/shop-close', auth(['ADMIN', 'MANAGER']), async (req, res) => {
         expense: expenseRecord,
         clearedProducts: productsToClear.map(p => ({ id: p.id, name: p.name, clearedQty: p.stockQuantity }))
       };
-    });
+    }, { timeout: 20000 });
 
     res.json({
       message: 'Shop Close completed successfully. Unsold finished products cleared to Wasted Stock.',
