@@ -105,7 +105,44 @@ router.get('/:id/ledger', async (req, res) => {
       });
     });
 
-    // 3. Purchase Returns -> Decreases what we owe (Debit)
+    // 3. Raw Material Purchases (from Recipe & Raw Materials -> Procurement)
+    const rawPurchases = await prisma.$queryRaw`
+      SELECT id, "invoiceNo", "totalAmount", status, "paymentMode", "paymentStatus", date
+      FROM "RawMaterialPurchase"
+      WHERE status != 'CANCELLED'
+        AND (
+          "supplierId" = ${id}
+          OR ("supplierId" IS NULL AND LOWER(TRIM("supplierName")) = LOWER(TRIM(${supplier.name})))
+        )
+      ORDER BY date ASC
+    `;
+
+    rawPurchases.forEach(rmp => {
+      const amount = Number(rmp.totalAmount) || 0;
+      transactions.push({
+        date: rmp.date,
+        type: 'PURCHASE',
+        reference: rmp.invoiceNo,
+        description: `Raw Material Purchase: ${rmp.invoiceNo}`,
+        debit: 0,
+        credit: amount,
+        id: rmp.id
+      });
+
+      if (rmp.paymentStatus === 'PAID' && amount > 0) {
+        transactions.push({
+          date: rmp.date,
+          type: 'PAYMENT',
+          reference: rmp.invoiceNo,
+          description: `Payment for ${rmp.invoiceNo} (${rmp.paymentMode || 'CASH'})`,
+          debit: amount,
+          credit: 0,
+          id: `${rmp.id}-pay`
+        });
+      }
+    });
+
+    // 4. Purchase Returns -> Decreases what we owe (Debit)
     supplier.purchaseReturns.forEach(pr => {
       transactions.push({
         date: pr.date,
@@ -118,11 +155,16 @@ router.get('/:id/ledger', async (req, res) => {
       });
     });
 
-    // Sort by date and calculate running balance
+    // Sort by date (keeping OPENING_BALANCE first, and PURCHASE before PAYMENT on equal timestamps)
     transactions.sort((a, b) => {
+      if (a.type === 'OPENING_BALANCE') return -1;
+      if (b.type === 'OPENING_BALANCE') return 1;
       const dateA = a.date ? new Date(a.date).getTime() : 0;
       const dateB = b.date ? new Date(b.date).getTime() : 0;
-      return dateA - dateB;
+      if (dateA !== dateB) return dateA - dateB;
+      if (a.type === 'PURCHASE' && b.type === 'PAYMENT') return -1;
+      if (a.type === 'PAYMENT' && b.type === 'PURCHASE') return 1;
+      return 0;
     });
 
     let runningBalance = 0;
