@@ -60,6 +60,10 @@ const POSInterface: React.FC = () => {
   const [isRedeemModalOpen, setIsRedeemModalOpen] = useState(false);
   const [isMobileCartOpen, setIsMobileCartOpen] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const pendingOrderRef = useRef<{ id: string; invoiceNo: string } | null>(null);
+  useEffect(() => {
+    pendingOrderRef.current = null;
+  }, [cart]);
   const [isSummaryExpanded, setIsSummaryExpanded] = useState(false);
 
   const groupedProducts = React.useMemo(() => {
@@ -358,22 +362,28 @@ const POSInterface: React.FC = () => {
     const totals = getTotals();
     const { subtotal, taxTotal, parcelCharge, deliveryCharge, grandTotal, roundedTotal, savings } = totals;
 
-    // DETECT NEXT SEQUENTIAL INVOICE NO - Optimized to avoid reading all orders
-    let nextInvoiceNo = localStorage.getItem('last_invoice_no') || '100';
-    try {
-      const lastInvoice = parseInt(nextInvoiceNo);
-      nextInvoiceNo = (lastInvoice + 1).toString();
-      localStorage.setItem('last_invoice_no', nextInvoiceNo);
-    } catch (e) {
-      nextInvoiceNo = (Date.now() % 10000).toString();
+    // Reuse pending idempotency key/invoiceNo on retry so network failures never create duplicate orders
+    if (!activeOrderId && !pendingOrderRef.current) {
+      let nextInvoiceNo = localStorage.getItem('last_invoice_no') || '100';
+      try {
+        const lastInvoice = parseInt(nextInvoiceNo);
+        nextInvoiceNo = (lastInvoice + 1).toString();
+        localStorage.setItem('last_invoice_no', nextInvoiceNo);
+      } catch (e) {
+        nextInvoiceNo = (Date.now() % 10000).toString();
+      }
+      const newOrderId = (window.crypto && window.crypto.randomUUID)
+        ? window.crypto.randomUUID()
+        : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
+            var r = Math.random() * 16 | 0, v = c === 'x' ? r : (r & 0x3 | 0x8);
+            return v.toString(16);
+          });
+      pendingOrderRef.current = { id: newOrderId, invoiceNo: nextInvoiceNo };
     }
     
     const orderData: any = {
-      id: activeOrderId || ((window.crypto && window.crypto.randomUUID) ? window.crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
-          var r = Math.random() * 16 | 0, v = c === 'x' ? r : (r & 0x3 | 0x8);
-          return v.toString(16);
-      })), 
-      invoiceNo: activeOrderId ? undefined : nextInvoiceNo,
+      id: activeOrderId || pendingOrderRef.current!.id,
+      invoiceNo: activeOrderId ? undefined : pendingOrderRef.current!.invoiceNo,
       orderItems: cart.map((item: any, index: number) => ({
         productId: item.id,
         name: item.name,
@@ -426,10 +436,26 @@ const POSInterface: React.FC = () => {
           });
 
       const confirmedOrder = response.data;
+      pendingOrderRef.current = null;
       setRecentOrder(confirmedOrder);
       clearCart();
       setIsPaymentModalOpen(false);
       setIsPreviewOpen(true);
+
+      // Update product stock locally in state without reloading all products (avoids 3.2MB fetch + spinner)
+      const deductedByProduct: Record<string, number> = {};
+      for (const item of orderData.orderItems) {
+        deductedByProduct[item.productId] = (deductedByProduct[item.productId] || 0) + (Number(item.quantity) || 0);
+      }
+      setAllProducts((prev) => {
+        const updated = prev.map((p) =>
+          deductedByProduct[p.id]
+            ? { ...p, stockQuantity: (Number(p.stockQuantity) || 0) - deductedByProduct[p.id] }
+            : p
+        );
+        applyFilters(search, selectedCategoryId, updated);
+        return updated;
+      });
 
       // Silent WhatsApp dispatch after successful creation
       if (confirmedOrder.customer?.phone) {
@@ -439,9 +465,10 @@ const POSInterface: React.FC = () => {
         }).catch(err => console.error('Silent WhatsApp dispatch failed:', err));
       }
 
-      // Refresh live tables and products directly from Supabase
-      fetchTables();
-      fetchProducts();
+      // Only refresh tables when a Dine-in order was placed/settled
+      if (orderType === 'Dine-in') {
+        fetchTables();
+      }
     } catch (error: any) {
       console.error('Checkout error on Supabase:', error);
       alert(error.response?.data?.error || error.message || 'Failed to complete order on database.');

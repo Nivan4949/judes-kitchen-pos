@@ -167,22 +167,12 @@ router.post('/', auth(['ADMIN', 'MANAGER', 'CASHIER', 'WAITER']), async (req, re
       return res.status(400).json({ error: 'Order must contain at least one item.' });
     }
 
-    // 0. IDEMPOTENCY CHECK: If ID already exists, just return the existing order
-    if (id) {
-      const existing = await prisma.order.findUnique({ 
-        where: { id },
-        include: { orderItems: { include: { product: true } }, payments: true }
-      });
-      if (existing) {
-        console.log(`[Order API] Idempotency Hit: Order ${id} already exists. Returning existing.`);
-        return res.json(existing);
-      }
-    }
-
     const orderCreatedAt = new Date();
     let inventoryLogs = [];
 
-    const order = await prisma.$transaction(async (tx) => {
+    let order;
+    try {
+      order = await prisma.$transaction(async (tx) => {
       // 1. PRE-FETCH PRODUCTS (without heavy base64 images), INVOICE SEQ/CHECK, AND DAILY ORDER NO IN PARALLEL
       const productIds = [...new Set(orderItems.map(item => item.productId || item.id))];
       const [productsFromDb, invoiceLookup, orderNo] = await Promise.all([
@@ -441,6 +431,20 @@ router.post('/', auth(['ADMIN', 'MANAGER', 'CASHIER', 'WAITER']), async (req, re
 
       return newOrder;
     }, { timeout: 15000 });
+    } catch (txErr) {
+      // Idempotency fallback: if client retried with same UUID, return existing order without error
+      if (id && txErr.code === 'P2002') {
+        const existing = await prisma.order.findUnique({
+          where: { id },
+          include: { orderItems: { include: { product: true } }, payments: true }
+        });
+        if (existing) {
+          console.log(`[Order API] Idempotency P2002 Hit: Returning existing order ${id}.`);
+          return res.json(existing);
+        }
+      }
+      throw txErr;
+    }
 
     console.log(`[Order API] Success! Processed in ${Date.now() - startTime}ms`);
     res.json(order);

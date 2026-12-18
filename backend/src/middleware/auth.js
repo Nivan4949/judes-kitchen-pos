@@ -5,6 +5,10 @@ const jwt = require('jsonwebtoken');
  * Separates JWT verification from database-dependent license checks
  * to prevent transient DB errors from triggering 401 (and thus logging out users).
  */
+// Short-lived in-memory cache for active licenses to avoid a DB round-trip on every POS request
+const licenseCache = new Map();
+const LICENSE_CACHE_TTL_MS = 60 * 1000;
+
 const auth = (allowedRoles = []) => {
     return async (req, res, next) => {
         const authHeader = req.headers.authorization;
@@ -28,14 +32,25 @@ const auth = (allowedRoles = []) => {
         try {
             // SaaS: Verify license status if not Super Admin
             if (decoded.role !== 'ADMIN' && decoded.licenseId) {
-                const prisma = require('../config/prisma');
-                const license = await prisma.license.findUnique({ where: { id: decoded.licenseId } });
+                const now = Date.now();
+                const cached = licenseCache.get(decoded.licenseId);
+                let license = cached && cached.expiresAt > now ? cached.data : null;
+
+                if (!license) {
+                    const prisma = require('../config/prisma');
+                    license = await prisma.license.findUnique({ where: { id: decoded.licenseId } });
+                    if (license && license.status === 'ACTIVE' && new Date(license.expiryDate) >= new Date()) {
+                        licenseCache.set(decoded.licenseId, { data: license, expiresAt: now + LICENSE_CACHE_TTL_MS });
+                    }
+                }
                 
                 if (!license || license.status !== 'ACTIVE') {
+                    licenseCache.delete(decoded.licenseId);
                     return res.status(403).json({ message: 'License is inactive or invalid' });
                 }
                 
                 if (new Date(license.expiryDate) < new Date()) {
+                    licenseCache.delete(decoded.licenseId);
                     return res.status(403).json({ message: 'License has expired' });
                 }
             }
