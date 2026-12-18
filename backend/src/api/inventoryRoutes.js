@@ -543,6 +543,7 @@ router.post('/purchases', auth(['ADMIN', 'MANAGER']), async (req, res) => {
             stockQuantity: { increment: update.standardQty }
           }
         });
+        await tx.$executeRaw`UPDATE "RawMaterial" SET "is_active" = true WHERE id = ${update.rawMaterialId}`;
 
         await tx.stockMovement.create({
           data: {
@@ -635,6 +636,43 @@ router.post('/purchases/:id/cancel', auth(['ADMIN', 'MANAGER']), async (req, res
     });
 
     res.json(cancelledPurchase);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Delete a procurement purchase record (reverts stock if not already cancelled)
+router.delete('/purchases/:id', auth(['ADMIN', 'MANAGER']), async (req, res) => {
+  const { id } = req.params;
+  try {
+    const purchase = await prisma.rawMaterialPurchase.findUnique({
+      where: { id },
+      include: { items: true }
+    });
+
+    if (!purchase) {
+      return res.status(404).json({ error: 'Purchase record not found' });
+    }
+
+    await prisma.$transaction(async (tx) => {
+      if (purchase.status !== 'CANCELLED') {
+        for (const item of purchase.items) {
+          const qtyToRevert = item.standardQuantity || item.quantity || 0;
+          if (qtyToRevert > 0) {
+            await tx.$executeRaw`
+              UPDATE "RawMaterial"
+              SET "stockQuantity" = GREATEST(0, "stockQuantity" - ${qtyToRevert})
+              WHERE id = ${item.rawMaterialId}
+            `;
+          }
+        }
+      }
+
+      await tx.stockMovement.deleteMany({ where: { purchaseId: id } });
+      await tx.rawMaterialPurchase.delete({ where: { id } });
+    });
+
+    res.json({ message: `Purchase ${purchase.invoiceNo} deleted successfully.` });
   } catch (error) {
     res.status(500).json({ error: error.message });
   }

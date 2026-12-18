@@ -338,6 +338,21 @@ const RecipeManagement = () => {
     }
   };
 
+  // Delete procurement invoice report
+  const handleDeletePurchase = async (purchaseId: string, invoiceNo: string) => {
+    if (!window.confirm(`Delete procurement invoice "${invoiceNo}"? If it is not cancelled, its added raw material stock will also be reverted.`)) return;
+    try {
+      await api.delete(`/inventory/purchases/${purchaseId}`);
+      if (selectedPurchaseDetails?.id === purchaseId) {
+        setSelectedPurchaseDetails(null);
+      }
+      fetchRawMaterials();
+      fetchProcureHistory();
+    } catch (err: any) {
+      alert(err.response?.data?.error || 'Failed to delete purchase');
+    }
+  };
+
   // Tab 3 Wastage Logic
   const handleWastageSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -789,13 +804,22 @@ const RecipeManagement = () => {
                         </td>
 
                         <td className="px-5 py-4 text-right">
-                          <button
-                            onClick={() => setSelectedPurchaseDetails(purchase)}
-                            className="p-1.5 text-slate-400 hover:text-brand-primary rounded-lg hover:bg-slate-100 transition-colors"
-                            title="View full purchase breakdown"
-                          >
-                            <Eye size={16} />
-                          </button>
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              onClick={() => setSelectedPurchaseDetails(purchase)}
+                              className="p-1.5 text-slate-400 hover:text-brand-primary rounded-lg hover:bg-slate-100 transition-colors"
+                              title="View full purchase breakdown"
+                            >
+                              <Eye size={16} />
+                            </button>
+                            <button
+                              onClick={() => handleDeletePurchase(purchase.id, purchase.invoiceNo)}
+                              className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition-colors"
+                              title="Delete procurement invoice"
+                            >
+                              <Trash2 size={16} />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
