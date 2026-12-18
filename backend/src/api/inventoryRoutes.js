@@ -535,34 +535,35 @@ router.post('/purchases', auth(['ADMIN', 'MANAGER']), async (req, res) => {
         }
       });
 
-      // 3. Atomically update stock & log stock movements
-      for (const update of stockUpdates) {
-        await tx.rawMaterial.update({
-          where: { id: update.rawMaterialId },
-          data: {
-            stockQuantity: { increment: update.standardQty }
-          }
-        });
-        await tx.$executeRaw`UPDATE "RawMaterial" SET "is_active" = true WHERE id = ${update.rawMaterialId}`;
+      // 3. Atomically update stock & log stock movements in parallel
+      const stockMovementRows = stockUpdates.map((update) => ({
+        rawMaterialId: update.rawMaterialId,
+        purchaseId: purchase.id,
+        type: 'PURCHASE',
+        quantity: update.standardQty,
+        unit: update.notes.split('(')[1]?.replace(')', '') || 'kg',
+        previousStock: update.previousStock,
+        newStock: update.newStock,
+        reference: finalInvoiceNo,
+        notes: update.notes,
+        date: purchaseDate
+      }));
 
-        await tx.stockMovement.create({
-          data: {
-            rawMaterialId: update.rawMaterialId,
-            purchaseId: purchase.id,
-            type: 'PURCHASE',
-            quantity: update.standardQty,
-            unit: update.notes.split('(')[1]?.replace(')', '') || 'kg',
-            previousStock: update.previousStock,
-            newStock: update.newStock,
-            reference: finalInvoiceNo,
-            notes: update.notes,
-            date: purchaseDate
-          }
-        });
-      }
+      await Promise.all([
+        ...stockUpdates.map((update) =>
+          tx.$executeRaw`
+            UPDATE "RawMaterial"
+            SET "stockQuantity" = "stockQuantity" + ${update.standardQty}, "is_active" = true
+            WHERE id = ${update.rawMaterialId}
+          `
+        ),
+        stockMovementRows.length > 0
+          ? tx.stockMovement.createMany({ data: stockMovementRows })
+          : Promise.resolve()
+      ]);
 
       return purchase;
-    });
+    }, { timeout: 20000 });
 
     res.json(result);
   } catch (error) {
@@ -633,7 +634,7 @@ router.post('/purchases/:id/cancel', auth(['ADMIN', 'MANAGER']), async (req, res
       }
 
       return updated;
-    });
+    }, { timeout: 20000 });
 
     res.json(cancelledPurchase);
   } catch (error) {
@@ -670,7 +671,7 @@ router.delete('/purchases/:id', auth(['ADMIN', 'MANAGER']), async (req, res) => 
 
       await tx.stockMovement.deleteMany({ where: { purchaseId: id } });
       await tx.rawMaterialPurchase.delete({ where: { id } });
-    });
+    }, { timeout: 20000 });
 
     res.json({ message: `Purchase ${purchase.invoiceNo} deleted successfully.` });
   } catch (error) {
