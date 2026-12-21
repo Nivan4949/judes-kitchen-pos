@@ -53,6 +53,7 @@ const POSInterface: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [recentOrder, setRecentOrder] = useState<any>(null);
+  const [pendingBill, setPendingBill] = useState<any>(null);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
@@ -428,6 +429,7 @@ const POSInterface: React.FC = () => {
     try {
       setIsSyncing(true);
 
+      setPendingBill({ ...orderData, invoiceNo: 'Pending confirmation' });
       // Persist directly to Supabase via API
       const response = activeOrderId
         ? await api.put(`/orders/${activeOrderId}`, { ...orderData, status: 'COMPLETED' })
@@ -435,6 +437,7 @@ const POSInterface: React.FC = () => {
             headers: { 'x-terminal-id': 'T1' }
           });
 
+      setPendingBill(null);
       const confirmedOrder = response.data;
       pendingOrderRef.current = null;
       setRecentOrder(confirmedOrder);
@@ -470,6 +473,7 @@ const POSInterface: React.FC = () => {
         fetchTables();
       }
     } catch (error: any) {
+      setPendingBill(null);
       console.error('Checkout error on Supabase:', error);
       alert(error.response?.data?.error || error.message || 'Failed to complete order on database.');
     } finally {
@@ -1333,9 +1337,10 @@ const POSInterface: React.FC = () => {
         />
       )}
 
-      {isPreviewOpen && (
+      {(pendingBill || isPreviewOpen) && (
         <ReceiptPreview 
-          order={recentOrder} 
+          pending={!!pendingBill}
+          order={pendingBill || recentOrder}
           onClose={() => setIsPreviewOpen(false)} 
         />
       )}

@@ -8,17 +8,18 @@ import { EscPosBuilder } from '../utils/escPosUtil';
 import useRestaurantStore from '../store/restaurantStore';
 
 interface ReceiptPreviewProps {
+  pending?: boolean;
   order: any;
   onClose: () => void;
 }
 
-const ReceiptPreview: React.FC<ReceiptPreviewProps> = ({ order, onClose }) => {
+const ReceiptPreview: React.FC<ReceiptPreviewProps> = ({ order, onClose, pending = false }) => {
   const navigate = useNavigate();
   const [showWhatsAppModal, setShowWhatsAppModal] = React.useState(false);
   const [waStatus, setWaStatus] = React.useState<any>(order?.whatsappStatus || null);
   const [isSending, setIsSending] = React.useState(false);
   const [isPrinting, setIsPrinting] = React.useState(false);
-  const { print, isConnected, ensureConnected } = useBluetoothPrinter();
+  const { print, device, isConnected, ensureConnected } = useBluetoothPrinter();
   
   const { settings, fetchSettings } = useRestaurantStore();
 
@@ -33,18 +34,18 @@ const ReceiptPreview: React.FC<ReceiptPreviewProps> = ({ order, onClose }) => {
     const handleUnifiedPrint = async () => {
       setIsPrinting(true);
       try {
-        const connected = await ensureConnected();
+        const connected = isConnected || (device && await ensureConnected(1));
         if (connected) {
           await handleBluetoothPrint();
-          onClose();
+          if (!pending) onClose();
         } else {
           handleSystemPrint();
-          onClose();
+          if (!pending) onClose();
         }
       } catch (error) {
         console.error('Print logic error:', error);
         handleSystemPrint();
-        onClose();
+        if (!pending) onClose();
       } finally {
         setIsPrinting(false);
       }
@@ -213,10 +214,8 @@ const ReceiptPreview: React.FC<ReceiptPreviewProps> = ({ order, onClose }) => {
 
             <script>
               window.onload = () => {
-                setTimeout(() => {
-                  window.print();
-                  window.close();
-                }, 500);
+                window.onafterprint = () => window.close();
+                window.print();
               };
             </script>
           </body>
@@ -267,8 +266,8 @@ const ReceiptPreview: React.FC<ReceiptPreviewProps> = ({ order, onClose }) => {
       <div className="fixed inset-0 bg-slate-900/80 backdrop-blur-sm flex items-center justify-center z-[200] p-4 print:p-0 print:bg-white print:relative">
         <div className="bg-white w-full max-w-md rounded-2xl shadow-2xl overflow-hidden flex flex-col h-full max-h-[90vh] md:h-[700px] animate-in slide-in-from-bottom-8 print:shadow-none print:w-full print:h-auto print:rounded-none">
           <div className="p-4 border-b flex justify-between items-center bg-slate-50 print:hidden">
-            <h2 className="font-bold text-slate-700">Tax Invoice Preview</h2>
-            <button onClick={onClose} className="p-2 hover:bg-slate-200 rounded-full transition-colors">
+            <h2 className="font-bold text-slate-700">{pending ? 'Bill · Awaiting confirmation' : 'Tax Invoice Preview'}</h2>
+            <button disabled={pending} onClick={onClose} className="p-2 hover:bg-slate-200 rounded-full transition-colors">
               <X size={20} className="text-slate-500" />
             </button>
           </div>
@@ -420,7 +419,7 @@ const ReceiptPreview: React.FC<ReceiptPreviewProps> = ({ order, onClose }) => {
             <div className="flex gap-4">
               <button 
                 onClick={() => setShowWhatsAppModal(true)}
-                disabled={isSending}
+                disabled={pending || isSending}
                 className="flex-1 bg-slate-100 text-slate-700 py-3 rounded-xl font-bold flex items-center justify-center gap-2 hover:bg-slate-200 transition-all disabled:opacity-50"
               >
                 <Share2 size={18} className="text-slate-500" />
