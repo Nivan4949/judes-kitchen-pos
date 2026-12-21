@@ -485,34 +485,42 @@ const POSInterface: React.FC = () => {
       // Optimistic UI state
       let finalOrderData = { ...orderData, isSyncing: true, isSynced: false };
 
-      // 1. LOCAL PERSISTENCE & STOCK GUARD (Fast, 0ms latency)
-      try {
-        await offlineDB.put('orders', finalOrderData);
-        
-        // Update stock in-memory and in-database simultaneously
-        const updatedAllProducts = [...allProducts];
-        const db = await offlineDB.initDB();
-        const tx = db.transaction('products', 'readwrite');
-        const store = tx.objectStore('products');
-
-        for (const cartItem of cart) {
-          const idx = updatedAllProducts.findIndex(p => p.id === cartItem.id);
-          if (idx !== -1) {
-            const newStock = Math.max(0, updatedAllProducts[idx].stockQuantity - cartItem.quantity);
-            updatedAllProducts[idx] = {
-              ...updatedAllProducts[idx],
-              stockQuantity: newStock
-            };
-            await store.put(updatedAllProducts[idx]);
-          }
-        }
-        await tx.done;
-        setAllProducts(updatedAllProducts);
-        applyFilters(search, selectedCategoryId, updatedAllProducts);
-      } catch (err) {
-        console.error('Local persistence failed:', err);
+      // Combine cart lines for the same product before updating its cached stock.
+      const quantities = new Map<string, number>();
+      for (const item of cart) {
+        quantities.set(item.id, (quantities.get(item.id) ?? 0) + Number(item.quantity));
       }
-      
+      const changedProducts: Product[] = [];
+      const updatedAllProducts = allProducts.map(product => {
+        const quantity = quantities.get(product.id);
+        if (quantity === undefined) return product;
+        const updated = { ...product, stockQuantity: Math.max(0, product.stockQuantity - quantity) };
+        changedProducts.push(updated);
+        return updated;
+      });
+
+      // Commit the receipt and stock together before displaying checkout success.
+      try {
+        const db = await offlineDB.initDB();
+        try {
+          const tx = db.transaction(['orders', 'products'], 'readwrite');
+          const products = tx.objectStore('products');
+          await Promise.all([
+            tx.done,
+            tx.objectStore('orders').put(finalOrderData),
+            ...changedProducts.map(product => products.put(product))
+          ]);
+        } finally {
+          db.close();
+        }
+      } catch (err) {
+        console.error('Local checkout save failed:', err);
+        alert('Checkout could not be saved on this device. Your cart is still open.');
+        return;
+      }
+      setAllProducts(updatedAllProducts);
+      applyFilters(search, selectedCategoryId, updatedAllProducts);
+
       // 2. UI TRANSITION (INSTANT)
       setRecentOrder(finalOrderData);
       clearCart();

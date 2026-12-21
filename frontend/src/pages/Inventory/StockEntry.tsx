@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { 
   Plus, Search, Trash2, Save, ArrowLeft, Calendar, User, 
-  ChevronDown, Trash, Clock, Loader2, Sparkles, AlertCircle, CheckCircle2, Edit 
+  ChevronDown, Trash, Clock, Loader2, Sparkles, AlertCircle, CheckCircle2, Edit, Power 
 } from 'lucide-react';
 import api from '../../api/api';
 import { useNavigate } from 'react-router-dom';
@@ -128,6 +128,7 @@ const StockEntry = () => {
   const [actionLoading, setActionLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [isClosingShop, setIsClosingShop] = useState(false);
 
   // Fetch initial suppliers & products
   useEffect(() => {
@@ -150,6 +151,26 @@ const StockEntry = () => {
       setErrorMessage('Failed to load database lists. Please check server connection.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleShopClose = async () => {
+    const confirmed = window.confirm(
+      'Are you sure you want to close the shop? This will reset all active finished product stocks to 0, log the stock clearance, and record its cost as an expense. Raw materials will not be affected.'
+    );
+    if (!confirmed) return;
+
+    setIsClosingShop(true);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    try {
+      const response = await api.post('/products/shop-close');
+      setSuccessMessage(response.data.message || 'Shop closed successfully.');
+      await fetchInitialData();
+    } catch (err: any) {
+      setErrorMessage(err.response?.data?.error || err.message || 'Failed to close shop.');
+    } finally {
+      setIsClosingShop(false);
     }
   };
 
@@ -464,9 +485,20 @@ const StockEntry = () => {
             <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Register supplier deliveries</p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
-          <Calendar size={16} className="text-brand-600" />
-          <span className="text-xs font-black text-slate-600">{purchaseDate}</span>
+        <div className="flex items-center gap-3">
+          <div className="hidden sm:flex items-center gap-2">
+            <Calendar size={16} className="text-brand-600" />
+            <span className="text-xs font-black text-slate-600">{purchaseDate}</span>
+          </div>
+          <button
+            type="button"
+            disabled={isClosingShop}
+            onClick={handleShopClose}
+            className="bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white px-3 sm:px-4 py-2.5 rounded-xl font-black text-[10px] sm:text-xs uppercase tracking-wide flex items-center justify-center gap-2 shadow-md shadow-red-600/20 transition-all active:scale-95"
+          >
+            <Power size={16} className={isClosingShop ? 'animate-spin' : ''} />
+            <span>{isClosingShop ? 'Closing…' : 'Shop Close'}</span>
+          </button>
         </div>
       </div>
 
