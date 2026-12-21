@@ -347,11 +347,18 @@ router.post('/', auth(['ADMIN', 'MANAGER', 'CASHIER', 'WAITER']), async (req, re
         );
       }
 
-      for (const [rawId, totalDeduct] of Object.entries(recipeDeductMap)) {
+      const rawIds = Object.keys(recipeDeductMap);
+      if (rawIds.length) {
+        const quantities = rawIds.map(id => recipeDeductMap[id]);
         postCreateTasks.push(
-          tx.rawMaterial.update({
-            where: { id: rawId },
-            data: { stockQuantity: { decrement: totalDeduct } }
+          tx.$executeRaw`
+            UPDATE "RawMaterial" AS material
+            SET "stockQuantity" = material."stockQuantity" - deduction.qty,
+                "updatedAt" = CURRENT_TIMESTAMP
+            FROM unnest(${rawIds}::text[], ${quantities}::double precision[]) AS deduction(id, qty)
+            WHERE material.id = deduction.id
+          `.then(updated => {
+            if (updated !== rawIds.length) throw new Error('A recipe ingredient no longer exists.');
           })
         );
       }
