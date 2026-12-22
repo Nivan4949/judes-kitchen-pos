@@ -19,7 +19,7 @@ const ReceiptPreview: React.FC<ReceiptPreviewProps> = ({ order, onClose, pending
   const [waStatus, setWaStatus] = React.useState<any>(order?.whatsappStatus || null);
   const [isSending, setIsSending] = React.useState(false);
   const [isPrinting, setIsPrinting] = React.useState(false);
-  const { print, device, isConnected, ensureConnected } = useBluetoothPrinter();
+  const { print, device, isConnected } = useBluetoothPrinter();
   
   const { settings, fetchSettings } = useRestaurantStore();
 
@@ -34,8 +34,8 @@ const ReceiptPreview: React.FC<ReceiptPreviewProps> = ({ order, onClose, pending
     const handleUnifiedPrint = async () => {
       setIsPrinting(true);
       try {
-        const connected = isConnected || (device && await ensureConnected(1));
-        if (connected) {
+        const useBluetooth = isConnected || !!device;
+        if (useBluetooth) {
           await handleBluetoothPrint();
           if (!pending) onClose();
         } else {
@@ -233,7 +233,7 @@ const ReceiptPreview: React.FC<ReceiptPreviewProps> = ({ order, onClose, pending
           gstin: settings?.gstin || ''
         };
         const bytes = EscPosBuilder.generateReceipt(order, businessInfo);
-        await print(bytes);
+        await print(bytes, 1);
       } catch (error: any) {
         console.error('Bluetooth Print Error:', error);
         alert('Bluetooth Print Failed: ' + error.message);
