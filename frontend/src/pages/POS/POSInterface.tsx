@@ -431,14 +431,22 @@ const POSInterface: React.FC = () => {
 
       setPendingBill({ ...orderData, invoiceNo: 'Pending confirmation' });
       // Persist directly to Supabase via API
-      const response = activeOrderId
-        ? await api.put(`/orders/${activeOrderId}`, { ...orderData, status: 'COMPLETED' })
-        : await api.post('/orders', orderData, {
-            headers: { 'x-terminal-id': 'T1' }
-          });
-
+      let confirmedOrder;
+      try {
+        const response = activeOrderId
+          ? await api.put(`/orders/${activeOrderId}`, { ...orderData, status: 'COMPLETED' })
+          : await api.post('/orders', orderData, { headers: { 'x-terminal-id': 'T1' } });
+        confirmedOrder = response.data;
+      } catch (requestError: any) {
+        if (requestError.response) throw requestError;
+        // A lost reply can follow a successful commit. Check before offering a retry.
+        const lookup = await api.get(`/orders/${orderData.id}`).catch(() => null);
+        if (lookup?.data?.id !== orderData.id || (activeOrderId && lookup.data.status !== 'COMPLETED')) {
+          throw new Error('Sale confirmation unavailable. Keep this checkout open, reconnect, and check the bill in order history before retrying.');
+        }
+        confirmedOrder = lookup.data;
+      }
       setPendingBill(null);
-      const confirmedOrder = response.data;
       pendingOrderRef.current = null;
       setRecentOrder(confirmedOrder);
       clearCart();
