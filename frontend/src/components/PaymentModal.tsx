@@ -1,3 +1,4 @@
+import { processSyncQueue } from '../utils/syncQueue';
 import React, { useState, useEffect } from 'react';
 import { X, CheckCircle2, QrCode, CreditCard, Banknote, User, Gift, Plus, BadgePercent, RefreshCw } from 'lucide-react';
 import NumericKeypad from '../components/NumericKeypad';

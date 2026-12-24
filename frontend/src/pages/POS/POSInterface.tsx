@@ -1,3 +1,4 @@
+import { processSyncQueue } from '../../utils/syncQueue';
 import React, { useState, useEffect, ChangeEvent, useRef } from 'react';
 import { Search, ShoppingCart, User, CreditCard, Trash2, Plus, Minus, Scan, Maximize, Minimize, Camera, Wifi, WifiOff, X, LayoutGrid, Printer, CheckCircle, Smartphone, Battery, ChevronRight, ChevronUp, ChevronDown, Clock, Star, Users, HandCoins, Bluetooth, BluetoothOff, RefreshCw } from 'lucide-react';
 import { Html5QrcodeScanner } from 'html5-qrcode';
