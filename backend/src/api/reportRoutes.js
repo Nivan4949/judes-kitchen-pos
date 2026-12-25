@@ -15,6 +15,15 @@ module.exports.logError = logError; // Export for orderRoutes.js
 
 const { getDateRange } = require('../utils/dateUtil');
 
+// Outstanding credit bills are sales even when payment is still pending.
+const billedOrderFilter = createdAt => ({
+  createdAt,
+  OR: [
+    { status: 'COMPLETED' },
+    { status: 'PENDING', paymentMode: 'CREDIT' }
+  ]
+});
+
 // 0. Dashboard Summary for Admin
 router.get('/summary', async (req, res) => {
   try {
@@ -81,22 +90,22 @@ router.get('/summary', async (req, res) => {
       }
     });
 
-    // Top Selling Items today/all-time
-    const orderItems = await prisma.orderItem.findMany({
-      take: 100,
-      include: { product: true }
+    const sold = await prisma.orderItem.groupBy({
+      by: ['productId'],
+      where: { order: billedOrderFilter(dateRange) },
+      _sum: { quantity: true },
+      orderBy: [{ _sum: { quantity: 'desc' } }, { productId: 'asc' }],
+      take: 5
     });
-
-    const itemSalesMap = {};
-    orderItems.forEach(item => {
-      const name = item.product?.name || item.name || 'Unknown';
-      itemSalesMap[name] = (itemSalesMap[name] || 0) + item.quantity;
+    const dishes = await prisma.product.findMany({
+      where: { id: { in: sold.map(row => row.productId) } },
+      select: { id: true, name: true }
     });
-
-    const topSellingItems = Object.entries(itemSalesMap)
-      .map(([name, qty]) => ({ name, qty: Number(qty) }))
-      .sort((a, b) => b.qty - a.qty)
-      .slice(0, 5);
+    const dishNames = new Map(dishes.map(dish => [dish.id, dish.name]));
+    const topSellingItems = sold.map(row => ({
+      name: dishNames.get(row.productId),
+      qty: row._sum.quantity
+    }));
 
     // Payment Summary Today
     const todayPayments = await prisma.payment.findMany({
@@ -892,11 +901,7 @@ router.get('/item-profit', async (req, res) => {
     const dateRange = getDateRange(filter, startDate, endDate);
 
     const orderItems = await prisma.orderItem.findMany({
-      where: {
-        order: {
-          createdAt: dateRange
-        }
-      },
+      where: { order: billedOrderFilter(dateRange) },
       include: { product: true }
     });
     
