@@ -1,11 +1,57 @@
 const express = require('express');
 const router = express.Router();
+const jwt = require('jsonwebtoken');
 const prisma = require('../config/prisma');
 const auth = require('../middleware/auth');
 
-// Get all products with search and category filter
+function getOptionalUser(req) {
+  if (typeof auth.getOptionalUser === 'function') {
+    return auth.getOptionalUser(req);
+  }
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.split(' ')[1];
+  if (!token) return null;
+  try {
+    return jwt.verify(token, process.env.JWT_SECRET || 'freshnaad_pos_enterprise_secret_2026');
+  } catch {
+    return null;
+  }
+}
+
+function stripSensitiveProductFields(product) {
+  if (!product || typeof product !== 'object') return product;
+  const { purchasePrice, supplier, supplierId, recipe, recipeMatrix, ...safeProduct } = product;
+  return safeProduct;
+}
+
+function parseFiniteFloat(value, fallback = 0) {
+  if (value === undefined || value === null || value === '') return fallback;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function parseFiniteInt(value, fallback = 0) {
+  if (value === undefined || value === null || value === '') return fallback;
+  const parsed = parseInt(value, 10);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function handlePrismaError(res, error) {
+  if (error?.code === 'P2002') {
+    return res.status(409).json({ error: 'A product with that barcode already exists.' });
+  }
+  if (error?.code === 'P2025') {
+    return res.status(404).json({ error: 'Product not found' });
+  }
+  return res.status(500).json({ error: error.message });
+}
+
+// Get all products with search and category filter (public for QR Menu; sensitive fields stripped when unauthenticated)
 router.get('/', async (req, res) => {
   try {
+    const user = getOptionalUser(req);
+    const isAuthenticated = Boolean(user);
     const { search, categoryId, activeOnly, lightweight } = req.query;
     const where = {
       AND: [
@@ -16,7 +62,7 @@ router.get('/', async (req, res) => {
           ]
         } : {},
         categoryId ? { categoryId } : {},
-        activeOnly === 'true' ? { is_active: true } : {}
+        (!isAuthenticated || activeOnly === 'true') ? { is_active: true } : {}
       ]
     };
 
@@ -31,37 +77,39 @@ router.get('/', async (req, res) => {
           unit: true,
           stockQuantity: true,
           sellingPrice: true,
-          recipe: true,
+          recipe: isAuthenticated,
           is_active: true,
           availability: true,
           categoryId: true,
-          recipeMatrix: {
+          recipeMatrix: isAuthenticated ? {
             select: {
               id: true,
               rawMaterialId: true,
               quantityRequired: true,
               unit: true
             }
-          }
+          } : false
         },
         orderBy: { updatedAt: 'desc' }
       });
-      return res.json(products);
+      return res.json(isAuthenticated ? products : products.map(stripSensitiveProductFields));
     }
 
     const products = await prisma.product.findMany({
       where,
       include: {
         category: true,
-        recipeMatrix: {
-          include: {
-            rawMaterial: true
+        ...(isAuthenticated ? {
+          recipeMatrix: {
+            include: {
+              rawMaterial: true
+            }
           }
-        }
+        } : {})
       },
       orderBy: { updatedAt: 'desc' }
     });
-    res.json(products);
+    res.json(isAuthenticated ? products : products.map(stripSensitiveProductFields));
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
@@ -77,31 +125,37 @@ router.post('/', auth(['ADMIN', 'MANAGER']), async (req, res) => {
       foodType, availability, variants, addons, preparationTime, kitchenDept, recipe
     } = req.body;
 
-    let finalBarcode = barcode;
-    if (!finalBarcode || finalBarcode.trim() === '') {
+    if (!name || typeof name !== 'string' || name.trim() === '') {
+      return res.status(400).json({ error: 'Product name is required' });
+    }
+
+    let finalBarcode = barcode && String(barcode).trim() !== '' ? String(barcode).trim() : null;
+    if (!finalBarcode) {
       finalBarcode = 'PRD-' + Date.now().toString().slice(-6) + Math.floor(Math.random() * 1000).toString().padStart(3, '0');
     }
 
+    const normalizedCategoryId = categoryId && String(categoryId).trim() !== '' ? String(categoryId).trim() : null;
+
     const product = await prisma.product.create({
       data: {
-        name,
+        name: name.trim(),
         barcode: finalBarcode,
-        brand,
-        purchasePrice: parseFloat(purchasePrice) || 0,
-        sellingPrice: parseFloat(sellingPrice) || 0,
-        mrp: parseFloat(mrp) || 0,
-        gstRate: parseFloat(gstRate ?? 18),
-        stockQuantity: parseFloat(stockQuantity) || 0,
+        brand: brand && String(brand).trim() !== '' ? String(brand).trim() : null,
+        purchasePrice: parseFiniteFloat(purchasePrice, 0),
+        sellingPrice: parseFiniteFloat(sellingPrice, 0),
+        mrp: parseFiniteFloat(mrp, 0),
+        gstRate: parseFiniteFloat(gstRate, 0),
+        stockQuantity: parseFiniteFloat(stockQuantity, 0),
         unit: unit || 'pcs',
-        supplier,
-        image,
-        is_active: is_active ?? true,
-        categoryId: categoryId || null,
+        supplier: supplier && String(supplier).trim() !== '' ? String(supplier).trim() : null,
+        image: image || null,
+        is_active: is_active !== undefined ? Boolean(is_active) : true,
+        categoryId: normalizedCategoryId,
         foodType: foodType || 'VEG',
         availability: availability !== undefined ? Boolean(availability) : true,
         variants: variants || null,
         addons: addons || null,
-        preparationTime: preparationTime !== undefined ? parseInt(preparationTime) : 15,
+        preparationTime: preparationTime !== undefined && preparationTime !== '' ? parseFiniteInt(preparationTime, 15) : 15,
         kitchenDept: kitchenDept || 'MAIN_KITCHEN',
         recipe: recipe || null
       }
@@ -109,11 +163,11 @@ router.post('/', auth(['ADMIN', 'MANAGER']), async (req, res) => {
     res.json(product);
   } catch (error) {
     console.error('Prisma Error:', error);
-    res.status(500).json({ error: error.message });
+    handlePrismaError(res, error);
   }
 });
 
-// Update product
+// Update product (only updates provided fields to avoid wiping omitted fields)
 router.put('/:id', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const { id } = req.params;
@@ -124,32 +178,58 @@ router.put('/:id', auth(['ADMIN', 'MANAGER']), async (req, res) => {
       foodType, availability, variants, addons, preparationTime, kitchenDept, recipe
     } = req.body;
 
-    const updateData = {
-      name,
-      brand,
-      purchasePrice: parseFloat(purchasePrice) || 0,
-      sellingPrice: parseFloat(sellingPrice) || 0,
-      mrp: parseFloat(mrp) || 0,
-      gstRate: parseFloat(gstRate ?? 18),
-      stockQuantity: parseFloat(stockQuantity) || 0,
-      unit,
-      supplier,
-      image,
-      is_active: is_active ?? true,
-      categoryId: categoryId || null,
-      foodType: foodType !== undefined ? foodType : undefined,
-      availability: availability !== undefined ? Boolean(availability) : undefined,
-      variants: variants !== undefined ? variants : undefined,
-      addons: addons !== undefined ? addons : undefined,
-      preparationTime: preparationTime !== undefined ? parseInt(preparationTime) : undefined,
-      kitchenDept: kitchenDept !== undefined ? kitchenDept : undefined,
-      recipe: recipe !== undefined ? recipe : undefined
-    };
-
-    // Handle barcode specifically
-    if (barcode !== undefined) {
-      updateData.barcode = (barcode === '' || barcode === null) ? null : barcode;
+    const updateData = {};
+    if (name !== undefined) {
+      if (typeof name !== 'string' || name.trim() === '') {
+        return res.status(400).json({ error: 'Product name cannot be empty' });
+      }
+      updateData.name = name.trim();
     }
+    if (barcode !== undefined) {
+      updateData.barcode = (barcode === '' || barcode === null) ? null : String(barcode).trim();
+    }
+    if (categoryId !== undefined) {
+      updateData.categoryId = (categoryId === '' || categoryId === null) ? null : String(categoryId).trim();
+    }
+    if (brand !== undefined) updateData.brand = brand === '' ? null : brand;
+    if (purchasePrice !== undefined && purchasePrice !== '') {
+      const val = Number(purchasePrice);
+      if (!Number.isFinite(val)) return res.status(400).json({ error: 'purchasePrice must be a valid number' });
+      updateData.purchasePrice = val;
+    }
+    if (sellingPrice !== undefined && sellingPrice !== '') {
+      const val = Number(sellingPrice);
+      if (!Number.isFinite(val)) return res.status(400).json({ error: 'sellingPrice must be a valid number' });
+      updateData.sellingPrice = val;
+    }
+    if (mrp !== undefined && mrp !== '') {
+      const val = Number(mrp);
+      if (!Number.isFinite(val)) return res.status(400).json({ error: 'mrp must be a valid number' });
+      updateData.mrp = val;
+    }
+    if (gstRate !== undefined && gstRate !== '') {
+      const val = Number(gstRate);
+      if (!Number.isFinite(val)) return res.status(400).json({ error: 'gstRate must be a valid number' });
+      updateData.gstRate = val;
+    }
+    if (stockQuantity !== undefined && stockQuantity !== '') {
+      const val = Number(stockQuantity);
+      if (!Number.isFinite(val)) return res.status(400).json({ error: 'stockQuantity must be a valid number' });
+      updateData.stockQuantity = val;
+    }
+    if (unit !== undefined) updateData.unit = unit;
+    if (supplier !== undefined) updateData.supplier = supplier === '' ? null : supplier;
+    if (image !== undefined) updateData.image = image;
+    if (is_active !== undefined) updateData.is_active = Boolean(is_active);
+    if (foodType !== undefined) updateData.foodType = foodType;
+    if (availability !== undefined) updateData.availability = Boolean(availability);
+    if (variants !== undefined) updateData.variants = variants;
+    if (addons !== undefined) updateData.addons = addons;
+    if (preparationTime !== undefined && preparationTime !== '') {
+      updateData.preparationTime = parseFiniteInt(preparationTime, 15);
+    }
+    if (kitchenDept !== undefined) updateData.kitchenDept = kitchenDept;
+    if (recipe !== undefined) updateData.recipe = recipe;
 
     const product = await prisma.product.update({
       where: { id },
@@ -157,7 +237,7 @@ router.put('/:id', auth(['ADMIN', 'MANAGER']), async (req, res) => {
     });
     res.json(product);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    handlePrismaError(res, error);
   }
 });
 
@@ -175,19 +255,27 @@ router.patch('/:id', auth(['ADMIN', 'MANAGER']), async (req, res) => {
       'variants', 'addons', 'preparationTime', 'kitchenDept', 'recipe'
     ];
     
-    fields.forEach(field => {
+    for (const field of fields) {
       if (req.body[field] !== undefined) {
         if (['purchasePrice', 'sellingPrice', 'mrp', 'gstRate', 'stockQuantity'].includes(field)) {
-          updateData[field] = parseFloat(req.body[field]) || 0;
+          if (req.body[field] === '') continue;
+          const val = Number(req.body[field]);
+          if (!Number.isFinite(val)) {
+            return res.status(400).json({ error: `${field} must be a valid number` });
+          }
+          updateData[field] = val;
         } else if (field === 'preparationTime') {
-          updateData[field] = parseInt(req.body[field]) || 0;
+          if (req.body[field] === '') continue;
+          updateData[field] = parseFiniteInt(req.body[field], 0);
         } else if (field === 'availability' || field === 'is_active') {
           updateData[field] = Boolean(req.body[field]);
+        } else if (field === 'barcode' || field === 'categoryId') {
+          updateData[field] = (req.body[field] === '' || req.body[field] === null) ? null : String(req.body[field]).trim();
         } else {
           updateData[field] = req.body[field];
         }
       }
-    });
+    }
 
     const product = await prisma.product.update({
       where: { id },
@@ -195,7 +283,7 @@ router.patch('/:id', auth(['ADMIN', 'MANAGER']), async (req, res) => {
     });
     res.json(product);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    handlePrismaError(res, error);
   }
 });
 
@@ -254,7 +342,7 @@ router.post('/generate-barcode', auth(['ADMIN', 'MANAGER']), async (req, res) =>
 });
 
 // Scan Barcode
-router.post('/scan-barcode', async (req, res) => {
+router.post('/scan-barcode', auth(['ADMIN', 'MANAGER', 'CASHIER', 'WAITER']), async (req, res) => {
   try {
     const { barcode } = req.body;
     if (!barcode) return res.status(400).json({ message: 'Barcode is required' });
@@ -274,7 +362,7 @@ router.post('/scan-barcode', async (req, res) => {
 });
 
 // Get product by barcode
-router.get('/barcode/:barcode', async (req, res) => {
+router.get('/barcode/:barcode', auth(['ADMIN', 'MANAGER', 'CASHIER', 'WAITER']), async (req, res) => {
   try {
     const { barcode } = req.params;
     const product = await prisma.product.findUnique({
@@ -291,7 +379,9 @@ router.get('/barcode/:barcode', async (req, res) => {
 // Get low stock products
 router.get('/low-stock', auth(['ADMIN', 'MANAGER', 'CASHIER']), async (req, res) => {
   try {
-    const threshold = parseInt(req.query.threshold) || 10;
+    const rawThreshold = req.query.threshold;
+    const parsedThreshold = rawThreshold !== undefined && rawThreshold !== '' ? Number(rawThreshold) : NaN;
+    const threshold = Number.isFinite(parsedThreshold) && parsedThreshold >= 0 ? parsedThreshold : 10;
     const products = await prisma.product.findMany({
       where: {
         stockQuantity: { lt: threshold },
@@ -310,22 +400,19 @@ router.get('/low-stock', auth(['ADMIN', 'MANAGER', 'CASHIER']), async (req, res)
 router.get('/last-purchase-price/:productId', auth(['ADMIN', 'MANAGER', 'CASHIER']), async (req, res) => {
   try {
     const { productId } = req.params;
-    // Fetch last few purchase items to find the latest date in JS (safer than nested orderBy in some envs)
-    const items = await prisma.purchaseItem.findMany({
+    const latest = await prisma.purchaseItem.findFirst({
       where: { productId },
-      take: 10,
       include: { 
         purchase: { 
           select: { date: true, supplierName: true } 
         } 
       },
-      orderBy: { id: 'desc' } // Secondary sort by creation
+      orderBy: [
+        { purchase: { date: 'desc' } },
+        { id: 'desc' }
+      ]
     });
     
-    if (!items || items.length === 0) return res.json({ price: 0 });
-
-    // Sort by actual purchase date
-    const latest = items.sort((a, b) => new Date(b.purchase.date).getTime() - new Date(a.purchase.date).getTime())[0];
     res.json(latest || { price: 0 });
   } catch (error) {
     console.error('Last Price Error:', error);

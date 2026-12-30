@@ -59,29 +59,34 @@ const AdminDashboard = () => {
     useEffect(() => {
         fetchStats();
 
-        const socketUrl = `${window.location.protocol}//${window.location.host}`;
-        const socket = io(socketUrl, {
-            transports: ['polling', 'websocket'],
-            autoConnect: true
-        });
+        const isVercel = window.location.hostname.includes('vercel.app');
+        let socket: ReturnType<typeof io> | null = null;
 
-        socket.on('ORDER_CREATED', (order: any) => {
-            setStats(prev => ({
-                ...prev,
-                todaySales: prev.todaySales + (order.roundedTotal || order.grandTotal),
-                totalOrders: prev.totalOrders + 1,
-                recentOrders: [order, ...prev.recentOrders.slice(0, 9)],
-                lastSync: new Date().toISOString()
-            }));
-        });
+        if (!isVercel) {
+            const socketUrl = `${window.location.protocol}//${window.location.host}`;
+            socket = io(socketUrl, {
+                transports: ['polling', 'websocket'],
+                autoConnect: true
+            });
 
-        socket.on('ORDER_SYNCED', () => fetchStats());
+            socket.on('ORDER_CREATED', (order: any) => {
+                setStats(prev => ({
+                    ...prev,
+                    todaySales: (prev.todaySales || 0) + (order.roundedTotal ?? order.grandTotal ?? 0),
+                    totalOrders: (prev.totalOrders || 0) + 1,
+                    recentOrders: [order, ...prev.recentOrders.slice(0, 9)],
+                    lastSync: new Date().toISOString()
+                }));
+            });
+
+            socket.on('ORDER_SYNCED', () => fetchStats());
+        }
 
         const handleInventoryUpdate = () => fetchStats();
         window.addEventListener('inventory-updated', handleInventoryUpdate);
 
         return () => {
-            socket.disconnect();
+            if (socket) socket.disconnect();
             window.removeEventListener('inventory-updated', handleInventoryUpdate);
         };
     }, []);
@@ -282,7 +287,7 @@ const AdminDashboard = () => {
                                                 <td className="px-8 py-6 flex items-center gap-3">
                                                     <div className="w-8 h-8 rounded-lg bg-white/5 flex items-center justify-center text-[10px] font-black text-slate-400">T{idx+1}</div>
                                                     <div>
-                                                        <p className="font-bold text-white text-sm">Station Alpha</p>
+                                                        <p className="font-bold text-white text-sm">{order.terminalName || order.terminalId || 'POS Terminal'}</p>
                                                         <p className="text-[10px] font-black text-slate-500 uppercase tracking-tighter">{order.paymentMode}</p>
                                                     </div>
                                                 </td>
@@ -294,7 +299,7 @@ const AdminDashboard = () => {
                                                     <span className="bg-green-500/10 text-green-500 px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-widest border border-green-500/20">{order.orderType || 'Dine-In'}</span>
                                                 </td>
                                                 <td className="px-8 py-6 text-right font-black text-white text-lg group-hover:text-green-400 transition-colors">
-                                                    ₹{order.grandTotal.toFixed(2)}
+                                                    ₹{(order.roundedTotal ?? order.grandTotal ?? 0).toFixed(2)}
                                                 </td>
                                             </tr>
                                         ))}

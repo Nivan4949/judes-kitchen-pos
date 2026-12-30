@@ -42,22 +42,35 @@ api.interceptors.response.use(
     const originalRequest = error.config;
     
     if (error.response?.status === 401) {
-      // Attempt a single silent retry for transient / cold-start 401s
-      if (originalRequest && !originalRequest._retry) {
+      // Never force logout or redirect for opt-out requests
+      if (originalRequest?.skipAuthRedirect) {
+        console.warn('Unauthorized background request detected (skipAuthRedirect). Preventing global logout.');
+        return Promise.reject(error);
+      }
+
+      const requestUrl = originalRequest?.url || '';
+      const isAuthEndpoint = ['/auth/login', '/auth/change-password', '/auth/register-device'].some((ep) =>
+        requestUrl.includes(ep)
+      );
+      const method = (originalRequest?.method || 'get').toUpperCase();
+      const isIdempotent = method === 'GET' || method === 'HEAD';
+
+      // Attempt a single silent retry only for idempotent, non-auth endpoints on transient / cold-start 401s
+      if (originalRequest && !originalRequest._retry && !isAuthEndpoint && isIdempotent) {
         originalRequest._retry = true;
         console.warn('Transient 401 detected. Retrying request once in 1000ms...');
         await new Promise(resolve => setTimeout(resolve, 1000));
         return api(originalRequest);
       }
-      
-      // If retry failed, or skipAuthRedirect is active, do not force logout
-      if (originalRequest?.skipAuthRedirect) {
-        console.warn('Unauthorized background request detected (skipAuthRedirect). Preventing global logout.');
+
+      // Never redirect auth endpoint errors or public routes to login
+      if (isAuthEndpoint) {
         return Promise.reject(error);
       }
       
-      // Avoid redirecting if already on login page
-      if (window.location.pathname !== '/login') {
+      // Avoid redirecting if already on login page or public QR menu
+      const currentPath = window.location.pathname;
+      if (currentPath !== '/login' && !currentPath.startsWith('/qr-menu')) {
         console.error('Session expired or unauthorized. Clearing session and redirecting to login...');
         localStorage.removeItem('token');
         localStorage.removeItem('user');

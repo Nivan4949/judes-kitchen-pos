@@ -20,7 +20,7 @@ interface RestaurantState {
   
   checkActiveShift: () => Promise<any>;
   openShift: (openingCash: number) => Promise<void>;
-  closeShift: (actualCash: number, notes?: string) => Promise<void>;
+  closeShift: (actualCash: number, notes?: string) => Promise<any>;
   
   updateKotStatus: (kotId: string, status: string) => Promise<void>;
   updateKotItemStatus: (kotId: string, itemId: string, status: string) => Promise<void>;
@@ -78,8 +78,9 @@ const useRestaurantStore = create<RestaurantState>((set, get) => ({
       set(state => ({
         tables: state.tables.map(t => t.id === tableId ? res.data : t)
       }));
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error updating table status:', err);
+      throw new Error(err.response?.data?.error || 'Failed to update table status');
     }
   },
 
@@ -138,8 +139,9 @@ const useRestaurantStore = create<RestaurantState>((set, get) => ({
 
   closeShift: async (actualCash, notes = '') => {
     try {
-      await api.post('/shifts/close', { actualClosingCash: actualCash, notes });
+      const res = await api.post('/shifts/close', { actualClosingCash: actualCash, notes });
       set({ activeShift: null });
+      return res.data;
     } catch (err: any) {
       throw new Error(err.response?.data?.error || 'Failed to close shift');
     }
@@ -153,8 +155,9 @@ const useRestaurantStore = create<RestaurantState>((set, get) => ({
           ? state.activeKots.filter(k => k.id !== kotId)
           : state.activeKots.map(k => k.id === kotId ? { ...k, status: res.data.status, items: res.data.items } : k)
       }));
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error updating KOT status:', err);
+      throw new Error(err.response?.data?.error || 'Failed to update KOT status');
     }
   },
 
@@ -162,8 +165,9 @@ const useRestaurantStore = create<RestaurantState>((set, get) => ({
     try {
       await api.patch(`/kots/${kotId}/items/${itemId}/status`, { status });
       await get().fetchActiveKots(); // Refresh list to reflect parent KOT status changes
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error updating KOT item status:', err);
+      throw new Error(err.response?.data?.error || 'Failed to update KOT item status');
     }
   },
 

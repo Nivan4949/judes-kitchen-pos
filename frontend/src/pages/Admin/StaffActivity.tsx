@@ -21,13 +21,16 @@ interface StaffStats {
 const StaffActivity = () => {
     const [stats, setStats] = useState<StaffStats[]>([]);
     const [loading, setLoading] = useState(true);
+    const [error, setError] = useState('');
 
     const fetchStaffActivity = async () => {
         try {
+            setError('');
             const response = await api.get('/reports/staff-activity');
-            setStats(response.data);
-        } catch (error) {
-            console.error('Error fetching staff activity:', error);
+            setStats(Array.isArray(response.data) ? response.data : []);
+        } catch (err: any) {
+            console.error('Error fetching staff activity:', err);
+            setError(err.response?.data?.message || err.response?.data?.error || 'Failed to load staff activity.');
         } finally {
             setLoading(false);
         }
@@ -64,6 +67,12 @@ const StaffActivity = () => {
                     </div>
                 </div>
 
+                {error && (
+                    <div className="mb-6 bg-red-50 border border-red-200 text-red-700 p-4 rounded-2xl text-sm font-bold">
+                        {error}
+                    </div>
+                )}
+
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 md:gap-8">
                     {/* Staff List & Sales Stats */}
                     <div className="lg:col-span-2 space-y-6">
@@ -89,10 +98,10 @@ const StaffActivity = () => {
                                                 <td className="px-8 py-6">
                                                     <div className="flex items-center gap-3">
                                                         <div className="w-10 h-10 bg-brand-50 text-brand-600 rounded-xl flex items-center justify-center font-black group-hover:scale-110 transition-transform">
-                                                            {user.name.charAt(0)}
+                                                            {(user.name || '?').charAt(0)}
                                                         </div>
                                                         <div>
-                                                            <div className="font-bold text-slate-800">{user.name}</div>
+                                                            <div className="font-bold text-slate-800">{user.name || 'Unknown'}</div>
                                                             <div className="text-[10px] font-black text-slate-400 uppercase tracking-widest italic">{user.role}</div>
                                                         </div>
                                                     </div>
@@ -100,11 +109,11 @@ const StaffActivity = () => {
                                                 <td className="px-8 py-6 text-center">
                                                     <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-50 text-emerald-600 rounded-lg font-black text-sm border border-emerald-100">
                                                         <TrendingUp size={14} />
-                                                        {user.salesCount} Bills
+                                                        {user.salesCount || 0} Bills
                                                     </div>
                                                 </td>
                                                 <td className="px-8 py-6 text-right font-black text-slate-800 text-lg">
-                                                    ₹{user.revenue.toFixed(2)}
+                                                    ₹{(user.revenue || 0).toFixed(2)}
                                                 </td>
                                             </tr>
                                         ))}
@@ -123,7 +132,7 @@ const StaffActivity = () => {
                             </h2>
                             <div className="space-y-8 relative">
                                 <div className="absolute left-[17px] top-6 bottom-6 w-0.5 bg-slate-100"></div>
-                                {stats.flatMap(u => u.recentActivities.map(a => ({ ...a, user: u.name }))).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).slice(0, 10).map((activity, idx) => (
+                                {stats.flatMap(u => (u.recentActivities || []).map(a => ({ ...a, user: u.name || 'Unknown' }))).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).slice(0, 10).map((activity, idx) => (
                                     <div key={idx} className="flex gap-4 relative z-10">
                                         <div className={`w-9 h-9 flex items-center justify-center rounded-xl shadow-sm border ${activity.type === 'LOGIN' ? 'bg-green-50 text-green-600 border-green-100' : activity.type === 'SALE' ? 'bg-brand-50 text-brand-600 border-brand-100' : 'bg-orange-50 text-orange-600 border-orange-100'}`}>
                                             {activity.type === 'LOGIN' ? <LogIn size={16} /> : activity.type === 'SALE' ? <ShoppingCart size={16} /> : <LogOut size={16} />}
@@ -144,7 +153,7 @@ const StaffActivity = () => {
                                         </div>
                                     </div>
                                 ))}
-                                {stats.every(u => u.recentActivities.length === 0) && (
+                                {stats.every(u => (u.recentActivities || []).length === 0) && (
                                     <div className="py-20 text-center text-slate-400 font-bold uppercase tracking-widest text-xs">
                                         No recent activities recorded
                                     </div>

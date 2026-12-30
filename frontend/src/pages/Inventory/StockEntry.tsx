@@ -190,7 +190,8 @@ const StockEntry = () => {
       const res = await api.post('/suppliers', {
         name: newVendor.name.trim(),
         phone: newVendor.phone.trim() || null,
-        address: newVendor.address.trim() || null
+        address: newVendor.address.trim() || null,
+        gstNo: newVendor.gstNo.trim() || null
       });
 
       alert(`Vendor "${res.data.name}" registered successfully!`);
@@ -302,6 +303,7 @@ const StockEntry = () => {
       const payloadItems = validItems.map(item => ({
         rawMaterialId: item.rawMaterialId,
         rawMaterialName: item.name,
+        unit: item.unit || 'kg',
         quantity: item.quantity,
         price: item.price,
         total: item.total
@@ -309,6 +311,8 @@ const StockEntry = () => {
 
       await api.post('/inventory/purchases', {
         invoiceNo: billNo,
+        date: purchaseDate,
+        supplierId: selectedSupplierId || undefined,
         supplierName: supplierName.trim(),
         totalAmount,
         items: payloadItems
@@ -344,6 +348,53 @@ const StockEntry = () => {
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleSelectRawMaterial = (raw: any) => {
+    const qty = parseFloat(workingItem.quantity || '1') || 1;
+    const price = parseFloat(workingItem.price || '0') || 0;
+    setWorkingItem({
+      rawMaterialId: raw.id,
+      name: raw.name,
+      unit: raw.unit || 'kg',
+      quantity: workingItem.quantity || '1',
+      price: workingItem.price,
+      total: qty * price
+    });
+    setItemSearch(raw.name);
+  };
+
+  const addToCartInternal = (addAnother: boolean) => {
+    if (!workingItem.rawMaterialId) return alert('Please select a raw material');
+    const qty = parseFloat(workingItem.quantity) || 0;
+    if (qty <= 0) return alert('Please enter a valid quantity > 0');
+    const price = parseFloat(workingItem.price) || 0;
+
+    setCart(prev => {
+      const existingIndex = prev.findIndex(item => item.rawMaterialId === workingItem.rawMaterialId);
+      if (existingIndex > -1) {
+        const updated = [...prev];
+        updated[existingIndex] = {
+          ...updated[existingIndex],
+          quantity: updated[existingIndex].quantity + qty,
+          price,
+          total: (updated[existingIndex].quantity + qty) * price
+        };
+        return updated;
+      }
+      return [...prev, {
+        rawMaterialId: workingItem.rawMaterialId,
+        name: workingItem.name,
+        unit: workingItem.unit || 'kg',
+        quantity: qty,
+        price,
+        total: qty * price
+      }];
+    });
+
+    setWorkingItem({ rawMaterialId: '', name: '', quantity: '', unit: 'kg', price: '', total: 0 });
+    setItemSearch('');
+    if (!addAnother) setStep('main');
   };
 
   // --- FINISHED PRODUCTS PRODUCTION LOGIC ---
@@ -723,11 +774,11 @@ const StockEntry = () => {
                         <div className="space-y-2 text-xs font-bold text-slate-700">
                           <div className="flex justify-between border-b border-slate-100 pb-2">
                             <span className="text-slate-400">Party:</span>
-                            <span className="font-black text-slate-900">{matchedSup?.name || supplierName || 'aymen'}</span>
+                            <span className="font-black text-slate-900">{matchedSup?.name || supplierName || 'Not selected'}</span>
                           </div>
                           <div className="flex justify-between">
                             <span className="text-slate-400">Contact:</span>
-                            <span className="font-black text-slate-900">{matchedSup?.phone || '96334 38625'}</span>
+                            <span className="font-black text-slate-900">{matchedSup?.phone || 'No Phone'}</span>
                           </div>
                         </div>
                       );
@@ -1248,7 +1299,14 @@ const StockEntry = () => {
                           setIsRegisterFinishedModalOpen(true);
                         } else {
                           const prod = allProducts.find(p => p.id === val);
-                          if (prod) handleOpenProductionModal(prod);
+                          if (prod) {
+                            if (productionMode === 'CUSTOM') {
+                              setSelectedProdItem(prod);
+                              setInsufficientStockError(null);
+                            } else {
+                              handleOpenProductionModal(prod);
+                            }
+                          }
                         }
                       }}
                       className="w-full bg-transparent border-none font-bold text-sm text-slate-900 appearance-none outline-none pr-8 cursor-pointer"
@@ -1348,6 +1406,26 @@ const StockEntry = () => {
                     + ADD INGREDIENT ROW
                   </button>
                 </div>
+
+                {/* INSUFFICIENT STOCK ERROR BANNER */}
+                {insufficientStockError && insufficientStockError.length > 0 && (
+                  <div role="alert" className="bg-red-50 border-2 border-red-200 rounded-2xl p-4 space-y-2">
+                    <div className="flex items-center gap-2 text-red-700 font-black text-xs uppercase tracking-wider">
+                      <AlertTriangle size={16} className="shrink-0" />
+                      <span>Insufficient Raw Material Stock</span>
+                    </div>
+                    <ul className="space-y-1 text-xs font-bold text-red-700">
+                      {insufficientStockError.map((item: any, idx: number) => (
+                        <li key={idx} className="flex justify-between gap-2">
+                          <span>{item.ingredient || item.name || 'Ingredient'}</span>
+                          <span className="font-mono whitespace-nowrap">
+                            Need {Number(item.required ?? 0).toFixed(2)} {item.unit || ''} (Have {Number(item.available ?? 0).toFixed(2)})
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
 
                 {/* ACTION BUTTONS MATCHING SCREENSHOT 1 */}
                 <div className="flex gap-4 pt-4 border-t border-slate-100">
@@ -1995,7 +2073,7 @@ const StockEntry = () => {
       <div className="fixed bottom-0 left-0 right-0 p-4 bg-white border-t border-slate-100 z-50">
         <div className="max-w-xl mx-auto">
           <button 
-            onClick={() => handleSubmitProcurement(true)} 
+            onClick={handleSubmitProcurement} 
             disabled={loading}
             className="w-full bg-slate-900 text-white font-black py-4 rounded-2xl shadow-xl text-xs uppercase tracking-widest flex items-center justify-center gap-2"
           >

@@ -101,6 +101,7 @@ const APLedgerView = () => {
                             <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest mb-1">Net Balance</p>
                             <p className={`text-2xl font-black ${data.supplierInfo.currentBalance > 0 ? 'text-red-400' : 'text-emerald-400'}`}>
                                 ₹{Math.abs(data.supplierInfo.currentBalance).toLocaleString('en-IN')}
+                                {data.supplierInfo.currentBalance < 0 && <span className="text-xs font-bold ml-1.5">Cr (Advance)</span>}
                             </p>
                         </div>
                     </div>
@@ -159,19 +160,21 @@ const APLedgerView = () => {
                                             </p>
                                             <p className="text-[10px] font-black text-slate-300 uppercase tracking-widest mt-1">Bal: ₹{tx.runningBalance.toLocaleString()}</p>
                                         </div>
-                                        <button 
-                                            onClick={async () => {
-                                                if (!window.confirm(`Permanently delete this ${tx.type === 'PURCHASE' ? 'PURCHASE (and reverse stock)' : 'SETTLEMENT'}?`)) return;
-                                                try {
-                                                    const url = tx.type === 'PURCHASE' ? `/ap/purchase/${tx.id}` : `/ap/payment/${tx.id}`;
-                                                    await api.delete(url);
-                                                    fetchLedger();
-                                                } catch (e) { alert('Delete failed'); }
-                                            }}
-                                            className="p-3 bg-red-50 text-red-300 hover:text-red-500 rounded-2xl transition-all"
-                                        >
-                                            <Trash2 size={18} />
-                                        </button>
+                                        {(tx.type === 'PURCHASE' || tx.type === 'PAYMENT_OUT') && (
+                                            <button 
+                                                onClick={async () => {
+                                                    if (!window.confirm(`Permanently delete this ${tx.type === 'PURCHASE' ? 'PURCHASE (and reverse stock)' : 'SETTLEMENT'}?`)) return;
+                                                    try {
+                                                        const url = tx.type === 'PURCHASE' ? `/ap/purchase/${tx.id}` : `/ap/payment/${tx.id}`;
+                                                        await api.delete(url);
+                                                        fetchLedger();
+                                                    } catch (e) { alert('Delete failed'); }
+                                                }}
+                                                className="p-3 bg-red-50 text-red-300 hover:text-red-500 rounded-2xl transition-all"
+                                            >
+                                                <Trash2 size={18} />
+                                            </button>
+                                        )}
                                     </div>
                                 </div>
 
@@ -179,7 +182,7 @@ const APLedgerView = () => {
                                     <div className="bg-slate-50/50 rounded-2xl p-4 space-y-2">
                                         {tx.items.map((i: any, kidx: number) => (
                                             <div key={kidx} className="flex justify-between text-[11px] font-bold text-slate-500">
-                                                <span>{i.product.name} ({i.quantity} Nos)</span>
+                                                <span>{i.product?.name || 'Unknown Item'} ({i.quantity} Nos)</span>
                                                 <span>₹{i.total.toLocaleString()}</span>
                                             </div>
                                         ))}

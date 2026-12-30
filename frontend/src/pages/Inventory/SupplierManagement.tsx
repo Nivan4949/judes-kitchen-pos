@@ -141,11 +141,11 @@ const SupplierManagement = () => {
   const handleExportSuppliers = (format: 'PDF' | 'CSV') => {
     if (!suppliers.length) return;
     const filename = `Suppliers_${new Date().toISOString().split('T')[0]}`;
-    const headers = ['Name', 'Phone', 'GST No', 'Balance'];
+    const headers = ['Name', 'Phone', 'GST No', 'Opening Balance'];
     const data = suppliers.map(s => [s.name, s.phone || '-', s.gstNo || '-', `Rs.${s.openingBalance.toLocaleString()}`]);
 
     if (format === 'CSV') {
-      const csvData = suppliers.map(s => ({ Name: s.name, Phone: s.phone, GST: s.gstNo, Balance: s.openingBalance }));
+      const csvData = suppliers.map(s => ({ Name: s.name, Phone: s.phone, GST: s.gstNo, 'Opening Balance': s.openingBalance }));
       exportUtils.exportToCSV(csvData, filename);
     } else {
       exportUtils.exportToPDF({ title: 'Supplier Registry', headers, data, filename });

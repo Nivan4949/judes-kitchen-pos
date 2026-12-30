@@ -87,18 +87,19 @@ class APService {
     }
 
     async processPurchase(data, io) {
-        return await prisma.$transaction(async (tx) => {
-            const purchase = await tx.purchase.create({
+        const invoiceNo = data.invoiceNo || `PUR-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+        const purchase = await prisma.$transaction(async (tx) => {
+            const created = await tx.purchase.create({
                 data: {
-                    invoiceNo: data.invoiceNo || `PUR-${Date.now()}`,
+                    invoiceNo,
                     supplierId: data.supplierId,
                     supplierName: data.supplierName,
                     subtotal: data.subtotal,
                     taxTotal: data.taxTotal || 0,
                     grandTotal: data.grandTotal,
                     amountPaid: data.amountPaid || 0,
-                    balanceDue: data.grandTotal - (data.amountPaid || 0),
-                    paymentStatus: (data.amountPaid || 0) >= data.grandTotal ? 'PAID' : ((data.amountPaid || 0) > 0 ? 'PARTIAL' : 'PENDING'),
+                    balanceDue: Math.max(0, data.grandTotal - (data.amountPaid || 0)),
+                    paymentStatus: (data.amountPaid || 0) >= data.grandTotal - 0.01 ? 'PAID' : ((data.amountPaid || 0) > 0 ? 'PARTIAL' : 'PENDING'),
                     date: data.date ? new Date(data.date) : new Date(),
                     purchaseItems: {
                         create: data.items.map(item => ({
@@ -130,25 +131,32 @@ class APService {
                         productId: item.productId,
                         type: 'IN',
                         quantity: item.quantity,
-                        reason: `AP Purchase: ${data.invoiceNo}`
+                        reason: `AP Purchase: ${created.invoiceNo}`
                     }
                 });
             }
 
-            if (io) {
-                io.emit('INVENTORY_UPDATE', { items: data.items.map(i => ({ id: i.productId, quantity: i.quantity })) });
-            }
-
-            return purchase;
+            return created;
         });
+
+        if (io) {
+            io.emit('INVENTORY_UPDATE', { items: data.items.map(i => ({ id: i.productId, quantity: i.quantity })) });
+        }
+
+        return purchase;
     }
 
     async processPaymentOut(data) {
+        const amount = Number(data?.amount);
+        if (!Number.isFinite(amount) || amount <= 0) {
+            throw Object.assign(new Error('Payment amount must be a positive finite number'), { status: 400 });
+        }
+
         return await prisma.$transaction(async (tx) => {
-            let remainingToApply = data.amount;
+            let remainingToApply = amount;
 
             const pendingPurchases = await tx.purchase.findMany({
-                where: { 
+                where: {
                     supplierId: data.supplierId,
                     paymentStatus: { in: ['PENDING', 'PARTIAL'] }
                 },
@@ -158,8 +166,9 @@ class APService {
             for (const p of pendingPurchases) {
                 if (remainingToApply <= 0) break;
 
-                const canApply = Math.min(remainingToApply, p.balanceDue);
-                
+                const canApply = Math.min(remainingToApply, Math.max(0, p.balanceDue));
+                if (canApply <= 0) continue;
+
                 await tx.purchasePayment.create({
                     data: {
                         purchaseId: p.id,
@@ -170,12 +179,15 @@ class APService {
                     }
                 });
 
+                const newPaid = p.amountPaid + canApply;
+                const newBalanceDue = Math.max(0, p.grandTotal - newPaid);
+
                 await tx.purchase.update({
                     where: { id: p.id },
                     data: {
-                        amountPaid: { increment: canApply },
-                        balanceDue: { decrement: canApply },
-                        paymentStatus: (p.amountPaid + canApply) >= p.grandTotal ? 'PAID' : 'PARTIAL'
+                        amountPaid: newPaid,
+                        balanceDue: newBalanceDue,
+                        paymentStatus: newPaid >= p.grandTotal - 0.01 ? 'PAID' : 'PARTIAL'
                     }
                 });
 
@@ -195,18 +207,33 @@ class APService {
                 });
             }
 
-            return { settled: data.amount - remainingToApply, advance: remainingToApply };
+            return { settled: amount - remainingToApply, advance: remainingToApply };
         });
     }
 
     async deletePurchase(id, io) {
-        return await prisma.$transaction(async (tx) => {
+        let emittedItems = [];
+        const deleted = await prisma.$transaction(async (tx) => {
             const purchase = await tx.purchase.findUnique({
                 where: { id },
                 include: { purchaseItems: true }
             });
 
-            if (!purchase) throw new Error('Purchase not found');
+            if (!purchase) {
+                throw Object.assign(new Error('Purchase not found'), { status: 404 });
+            }
+
+            const linkedReturnsCount = await tx.purchaseReturn.count({
+                where: { purchaseId: id }
+            });
+            if (linkedReturnsCount > 0) {
+                throw Object.assign(
+                    new Error('Cannot delete purchase with linked purchase returns'),
+                    { status: 409 }
+                );
+            }
+
+            emittedItems = purchase.purchaseItems.map(i => ({ id: i.productId, quantity: i.quantity }));
 
             for (const item of purchase.purchaseItems) {
                 await tx.product.update({
@@ -226,15 +253,15 @@ class APService {
 
             await tx.purchaseItem.deleteMany({ where: { purchaseId: id } });
             await tx.purchasePayment.deleteMany({ where: { purchaseId: id } });
-            
-            const deleted = await tx.purchase.delete({ where: { id } });
 
-            if (io) {
-                io.emit('INVENTORY_UPDATE', { items: purchase.purchaseItems.map(i => ({ id: i.productId, quantity: i.quantity })) });
-            }
-
-            return deleted;
+            return await tx.purchase.delete({ where: { id } });
         });
+
+        if (io && emittedItems.length > 0) {
+            io.emit('INVENTORY_UPDATE', { items: emittedItems });
+        }
+
+        return deleted;
     }
 
     async deletePaymentOut(id) {
@@ -244,15 +271,23 @@ class APService {
                 include: { purchase: true }
             });
 
-            if (!payment) throw new Error('Payment not found');
+            if (!payment) {
+                throw Object.assign(new Error('Payment not found'), { status: 404 });
+            }
 
-            if (payment.purchaseId) {
+            if (payment.purchaseId && payment.purchase) {
+                const newPaid = Math.max(0, Number(payment.purchase.amountPaid) - Number(payment.amount));
+                const newBalanceDue = Math.max(0, Number(payment.purchase.grandTotal) - newPaid);
+                const newStatus = newPaid <= 0
+                    ? 'PENDING'
+                    : (newPaid >= Number(payment.purchase.grandTotal) - 0.01 ? 'PAID' : 'PARTIAL');
+
                 await tx.purchase.update({
                     where: { id: payment.purchaseId },
                     data: {
-                        amountPaid: { decrement: payment.amount },
-                        balanceDue: { increment: payment.amount },
-                        paymentStatus: 'PARTIAL'
+                        amountPaid: newPaid,
+                        balanceDue: newBalanceDue,
+                        paymentStatus: newStatus
                     }
                 });
             }

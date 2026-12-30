@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import api from '../api/api';
 
 const useAuthStore = create((set) => ({
   user: (() => {
@@ -19,6 +20,13 @@ const useAuthStore = create((set) => ({
   },
   
   logout: () => {
+    const token = localStorage.getItem('token');
+    if (token) {
+      api.post('/auth/logout', {}, {
+        skipAuthRedirect: true,
+        headers: { Authorization: `Bearer ${token}` }
+      }).catch(() => {});
+    }
     localStorage.removeItem('user');
     localStorage.removeItem('token');
     set({ user: null, token: null });
@@ -26,7 +34,7 @@ const useAuthStore = create((set) => ({
   
   isAdmin: () => {
     const { user } = useAuthStore.getState();
-    return user?.role === 'ADMIN';
+    return user?.role?.toUpperCase() === 'ADMIN';
   }
 }));
 
