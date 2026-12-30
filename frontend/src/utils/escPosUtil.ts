@@ -168,6 +168,9 @@ export class EscPosBuilder {
     builder.alignRight()
            .line(`Subtotal : Rs. ${Number(order.subtotal || 0).toFixed(2)}`);
 
+    if (Number(order.taxTotal) > 0) {
+      builder.line(`GST/Tax  : Rs. ${Number(order.taxTotal).toFixed(2)}`);
+    }
 
     if (order.parcelCharge > 0) {
       builder.line(`Parcel Charge : Rs. ${Number(order.parcelCharge).toFixed(2)}`);
@@ -180,15 +183,23 @@ export class EscPosBuilder {
       builder.line(`Discount : Rs. -${Number(order.discount).toFixed(2)}`);
     }
 
+    const netTotal = Number(order.roundedTotal ?? order.grandTotal ?? 0);
+    const tendered = Number(order.amountPaid || 0);
+    const diff = tendered - netTotal;
+
     builder.bold(true)
            .line(divider.slice(-16))
            .doubleSize(true)
-           .line(`NET TOTAL: Rs.${Number(order.roundedTotal || order.grandTotal).toFixed(0)}`)
+           .line(`NET TOTAL: Rs.${netTotal.toFixed(2)}`)
            .doubleSize(false)
            .line(divider.slice(-16))
            .bold(false)
-           .line(`Tendered : Rs. ${Number(order.amountPaid || 0).toFixed(2)}`)
-           .line(`Balance  : Rs. ${Number(order.balance || 0).toFixed(2)}`);
+           .line(`Tendered : Rs. ${tendered.toFixed(2)}`)
+           .line(
+             diff > 0
+               ? `Change   : Rs. ${diff.toFixed(2)}`
+               : `Balance  : Rs. ${Number(order.balance ?? Math.max(0, -diff)).toFixed(2)}`
+           );
 
     builder.alignCenter()
            .feed(1)
@@ -238,16 +249,16 @@ export class EscPosBuilder {
 
     // Items list (simple description and quantity for chef)
     builder.bold(true);
-    builder.line('Description                  Qty');
+    builder.line(`${'Description'.padEnd(width - 4)}${'Qty'.padStart(4)}`);
     builder.bold(false);
     builder.line(divider);
 
     (kot.items || []).forEach((item: any) => {
       const variantSuffix = item.variant ? ` (${item.variant})` : '';
-      const fullName = item.name + variantSuffix;
+      const fullName = (item.name || 'Item') + variantSuffix;
       const qty = Number(item.quantity).toFixed(0).padStart(4);
       
-      builder.line(`${fullName.substring(0, width - 6).padEnd(width - 6)} ${qty}`);
+      builder.line(`${fullName.substring(0, width - 5).padEnd(width - 5)} ${qty}`);
 
       // Modifiers
       if (item.modifiers && Array.isArray(item.modifiers) && item.modifiers.length > 0) {

@@ -3,6 +3,7 @@ import api from '../../api/api';
 import { Users, UserPlus, Phone, Mail, Award, CreditCard, Search, X, Loader2, Edit3, Trash2, Filter, ChevronRight, ShoppingBag, Calendar, ArrowUpRight, MoreVertical, FileSpreadsheet, FileText, Coins } from 'lucide-react';
 import { exportUtils } from '../../utils/exportUtils';
 import CreditSettlementModal from '../../components/CreditSettlementModal';
+import useAuthStore from '../../store/authStore';
 
 interface Order {
   id: string;
@@ -27,6 +28,8 @@ interface Customer {
 }
 
 const CustomerManagement = () => {
+  const user = useAuthStore((state: any) => state.user);
+  const canSettle = user?.role === 'ADMIN' || user?.role === 'MANAGER';
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loading, setLoading] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
@@ -327,7 +330,7 @@ const CustomerManagement = () => {
                 </div>
                 
                 {/* Mobile Quick Settle Button */}
-                {customer.creditBalance > 0 && (
+                {customer.creditBalance > 0 && canSettle && (
                     <button 
                         onClick={() => handleOpenHistory(customer)}
                         className="mt-4 w-full py-4 bg-orange-50 text-orange-600 rounded-[1.5rem] font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 hover:bg-orange-100 transition-all border border-orange-100"
@@ -511,7 +514,7 @@ const CustomerManagement = () => {
                                               <p className="text-xl font-black text-slate-900">₹{order.grandTotal.toFixed(0)}</p>
                                           </div>
                                           <div className="flex items-center gap-3">
-                                            {order.balance > 0 && (
+                                            {order.balance > 0 && canSettle && (
                                               <button 
                                                   onClick={() => {
                                                       setSelectedSettleOrder({ ...order, customer: selectedCustomer });

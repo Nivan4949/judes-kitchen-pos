@@ -56,19 +56,27 @@ const ReceiptPreview: React.FC<ReceiptPreviewProps> = ({ order, onClose, pending
       generateSystemPrintHtml(printWindow);
     };
 
+    const escapeHtml = (value: any): string =>
+      String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
     const generateSystemPrintHtml = (printWindow: Window | null) => {
       if (!printWindow) return;
       
       const itemsHtml = (order.orderItems || []).map((item: any, index: number) => {
-        const itemName = item.product?.name || item.name || 'Product';
-        const variantSuffix = item.variant ? ` (${item.variant})` : '';
+        const itemName = escapeHtml(item.product?.name || item.name || 'Product');
+        const variantSuffix = item.variant ? ` (${escapeHtml(item.variant)})` : '';
         let modifiersHtml = '';
         if (item.modifiers && Array.isArray(item.modifiers) && item.modifiers.length > 0) {
-          modifiersHtml = item.modifiers.map((m: any) => `<div style="font-size: 9px; font-weight: normal; color: #555; padding-left: 5px;">+ ${m.name} (+₹${Number(m.price).toFixed(2)})</div>`).join('');
+          modifiersHtml = item.modifiers.map((m: any) => `<div style="font-size: 9px; font-weight: normal; color: #555; padding-left: 5px;">+ ${escapeHtml(m.name)} (+₹${Number(m.price).toFixed(2)})</div>`).join('');
         }
         let notesHtml = '';
         if (item.notes) {
-          notesHtml = `<div style="font-size: 9px; font-weight: normal; color: #e65100; padding-left: 5px;">* Note: ${item.notes}</div>`;
+          notesHtml = `<div style="font-size: 9px; font-weight: normal; color: #e65100; padding-left: 5px;">* Note: ${escapeHtml(item.notes)}</div>`;
         }
         return `
         <tr>
@@ -86,12 +94,23 @@ const ReceiptPreview: React.FC<ReceiptPreviewProps> = ({ order, onClose, pending
         `;
       }).join('');
 
-      const balance = (parseFloat(order.amountPaid) || 0) - (parseFloat(order.roundedTotal) || 0);
+      const netTotal = Number(order.roundedTotal ?? order.grandTotal) || 0;
+      const itemsCount = order.itemsCount || order.orderItems?.length || 1;
+      const safeInvoiceNo = escapeHtml(order.invoiceNo);
+      const safeStoreName = escapeHtml(settings?.name || "JUDE'S KITCHEN");
+      const safeStoreAddress = escapeHtml(settings?.address || "DHOTTAPPANKULAM, SULTHAN BATHERY, WAYANAD");
+      const safeStorePhone = escapeHtml(settings?.phone || "+91 89431 21110");
+      const safeCustomer = escapeHtml(order.customer?.name || order.customerName || 'Walk-in');
+      const safeOrderType = escapeHtml(order.orderType || 'Walk-in');
+      const safeOrderNo = escapeHtml(order.orderNo);
+      const safeTableName = escapeHtml(order.tableName);
+      const safeWaiterName = escapeHtml(order.waiterName);
+      const safeUserName = escapeHtml(order.userName || 'Staff');
 
       printWindow.document.write(`
         <html>
           <head>
-            <title>Print Bill - ${order.invoiceNo}</title>
+            <title>Print Bill - ${safeInvoiceNo}</title>
             <style>
               @page { margin: 0; size: 80mm auto; }
               body { 
@@ -117,22 +136,22 @@ const ReceiptPreview: React.FC<ReceiptPreviewProps> = ({ order, onClose, pending
           </head>
           <body>
             <div class="text-center">
-              <h1 style="margin: 0; font-size: 18px; font-weight: 900; text-transform: uppercase;">${settings?.name || "JUDE'S KITCHEN"}</h1>
-              <p style="margin: 2px 0; font-size: 10px; line-height: 1.2;">${settings?.address || "DHOTTAPPANKULAM, SULTHAN BATHERY, WAYANAD"}</p>
+              <h1 style="margin: 0; font-size: 18px; font-weight: 900; text-transform: uppercase;">${safeStoreName}</h1>
+              <p style="margin: 2px 0; font-size: 10px; line-height: 1.2;">${safeStoreAddress}</p>
               <div style="display: flex; justify-content: space-between; font-size: 9px; margin-top: 5px; font-weight: bold; border-top: 1px dashed #000; border-bottom: 1px dashed #000; padding: 4px 0;">
                 <span>FSSAI NO: 21326248000559</span>
-                <span>Mob: ${settings?.phone || "+91 89431 21110"}</span>
+                <span>Mob: ${safeStorePhone}</span>
               </div>
               <p style="margin: 4px 0; font-size: 10px; opacity: 0.8;">Date : ${order.createdAt ? new Date(order.createdAt).toLocaleDateString() : new Date().toLocaleDateString()} ${order.createdAt ? new Date(order.createdAt).toLocaleTimeString() : new Date().toLocaleTimeString()}</p>
             </div>
             <div class="dashed-border"></div>
             <div style="margin-bottom: 5px; border-bottom: 1px dashed #000; padding-bottom: 5px;">
-              <div class="total-row"><span>Cust : ${order.customer?.name || order.customerName || 'Walk-in'}</span></div>
-              <div class="total-row"><span>Type : ${order.orderType || 'Walk-in'}</span></div>
-              <div class="total-row"><span>Invoice : ${order.invoiceNo}</span></div>
-              ${order.orderNo ? `<div class="total-row"><span>Order No: ${order.orderNo}</span></div>` : ''}
-              ${order.tableName ? `<div class="total-row"><span>Table : ${order.tableName}</span></div>` : ''}
-              ${order.waiterName ? `<div class="total-row"><span>Waiter : ${order.waiterName}</span></div>` : ''}
+              <div class="total-row"><span>Cust : ${safeCustomer}</span></div>
+              <div class="total-row"><span>Type : ${safeOrderType}</span></div>
+              <div class="total-row"><span>Invoice : ${safeInvoiceNo}</span></div>
+              ${order.orderNo ? `<div class="total-row"><span>Order No: ${safeOrderNo}</span></div>` : ''}
+              ${order.tableName ? `<div class="total-row"><span>Table : ${safeTableName}</span></div>` : ''}
+              ${order.waiterName ? `<div class="total-row"><span>Waiter : ${safeWaiterName}</span></div>` : ''}
             </div>
             <table>
               <thead>
@@ -152,7 +171,7 @@ const ReceiptPreview: React.FC<ReceiptPreviewProps> = ({ order, onClose, pending
 
             <div style="margin-top: 5px; border-top: 1px dashed #000; padding-top: 5px;">
               <div class="total-row">
-                <span>Total Items : ${order.itemsCount || 1}</span>
+                <span>Total Items : ${itemsCount}</span>
                 <span>Total :</span>
                 <span class="bold">${(Number(order.subtotal) || 0).toFixed(2)}</span>
               </div>
@@ -182,7 +201,7 @@ const ReceiptPreview: React.FC<ReceiptPreviewProps> = ({ order, onClose, pending
               <div class="total-row" style="margin-top: 5px; border-top: 1px dashed #000; padding-top: 5px;">
                 <span></span>
                 <span class="bold" style="font-size: 13px;">Net Total :</span>
-                <span class="bold" style="font-size: 13px;">${(Number(order.roundedTotal) || 0).toFixed(2)}</span>
+                <span class="bold" style="font-size: 13px;">${netTotal.toFixed(2)}</span>
               </div>
               <div class="total-row">
                 <span></span>
@@ -202,7 +221,7 @@ const ReceiptPreview: React.FC<ReceiptPreviewProps> = ({ order, onClose, pending
               <div>Cash :${order.paymentMode === 'CASH' ? (Number(order.amountPaid) || 0).toFixed(2) : '0.00'}</div>
               <div>Counter : 001</div>
               <div>Card :${order.paymentMode === 'CARD' ? (Number(order.amountPaid) || 0).toFixed(2) : '0.00'}</div>
-              <div>User ID :${order.userName || 'Staff'}</div>
+              <div>User ID :${safeUserName}</div>
               <div>Card Number : 0</div>
               <div>Bill Point :0</div>
               <div>Total Point :0</div>
@@ -230,7 +249,8 @@ const ReceiptPreview: React.FC<ReceiptPreviewProps> = ({ order, onClose, pending
           name: settings?.name || "JUDE'S KITCHEN",
           address: settings?.address || 'DHOTTAPPANKULAM, SULTHAN BATHERY, WAYANAD',
           phone: settings?.phone || '+91 89431 21110',
-          gstin: settings?.gstin || ''
+          gstin: settings?.gstin || '',
+          printerSize: settings?.printerSize
         };
         const bytes = EscPosBuilder.generateReceipt(order, businessInfo);
         await print(bytes, 1);
@@ -242,23 +262,23 @@ const ReceiptPreview: React.FC<ReceiptPreviewProps> = ({ order, onClose, pending
     };
 
     const handleWhatsAppProceed = async (phone: string) => {
-      // Close modal immediately to avoid perceived lag
-      setShowWhatsAppModal(false);
-      
+      setIsSending(true);
       try {
-        // Send request in background
-        api.post(`/orders/share-whatsapp`, {
+        const response = await api.post(`/orders/share-whatsapp`, {
           orderId: order.id,
           phone: phone
-        }).then(response => {
-           if (response.data.success) {
-             console.log('WhatsApp message sent successfully');
-           }
-        }).catch(err => {
-           console.error('WhatsApp Error:', err);
         });
-      } catch (error) {
-        console.error('WhatsApp dispatch error:', error);
+        if (response.data?.success) {
+          setWaStatus('SENT');
+          setShowWhatsAppModal(false);
+        } else {
+          alert(response.data?.error || 'Failed to send receipt via WhatsApp.');
+        }
+      } catch (err: any) {
+        console.error('WhatsApp Error:', err);
+        alert(err.response?.data?.error || 'Failed to send receipt via WhatsApp.');
+      } finally {
+        setIsSending(false);
       }
     };
 
@@ -360,7 +380,7 @@ const ReceiptPreview: React.FC<ReceiptPreviewProps> = ({ order, onClose, pending
             <div className="border-t border-dashed border-slate-300 pt-3 space-y-1">
               <div className="flex justify-between flex-wrap">
                  <div className="flex flex-col gap-1">
-                   <span>Total Items : {order.itemsCount || 1}</span>
+                   <span>Total Items : {order.itemsCount || order.orderItems?.length || 1}</span>
                    <span>Total Qty : {(Number(order.totalQty) || 0).toFixed(0)}</span>
                  </div>
                  <div className="flex gap-4 text-right">
@@ -383,7 +403,7 @@ const ReceiptPreview: React.FC<ReceiptPreviewProps> = ({ order, onClose, pending
 
               <div className="flex justify-between items-center py-2 border-y border-dashed border-slate-300 mt-2">
                  <span className="text-base font-black">Net Total :</span>
-                 <span className="text-base font-black">₹{(Number(order.roundedTotal) || 0).toFixed(2)}</span>
+                 <span className="text-base font-black">₹{(Number(order.roundedTotal ?? order.grandTotal) || 0).toFixed(2)}</span>
               </div>
 
               <div className="flex justify-between pt-1">

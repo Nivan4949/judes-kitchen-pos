@@ -113,7 +113,7 @@ const PurchaseOrders = () => {
                             </span>
                             <div className="text-right">
                                 <p className="text-[10px] font-black text-slate-300 uppercase tracking-widest leading-none mb-1">Total Value</p>
-                                <p className="text-2xl font-black text-slate-900">₹{po.grandTotal.toFixed(0)}</p>
+                                <p className="text-2xl font-black text-slate-900">₹{(po.grandTotal ?? 0).toFixed(0)}</p>
                             </div>
                         </div>
 
@@ -132,9 +132,9 @@ const PurchaseOrders = () => {
                             <div className="bg-slate-50 p-4 rounded-2xl border border-slate-100">
                                 <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest mb-3">Itemized Breakdown</p>
                                 <div className="space-y-2 max-h-24 overflow-y-auto pr-2 custom-scrollbar">
-                                    {po.poItems.map((item: any, i: number) => (
+                                    {(po.poItems || []).map((item: any, i: number) => (
                                         <div key={i} className="flex justify-between text-xs font-bold text-slate-600">
-                                            <span className="truncate pr-4">{item.product.name}</span>
+                                            <span className="truncate pr-4">{item.product?.name || 'Unknown Item'}</span>
                                             <span className="text-slate-400 whitespace-nowrap">x{item.quantity}</span>
                                         </div>
                                     ))}
@@ -143,7 +143,7 @@ const PurchaseOrders = () => {
                         </div>
 
                         <div className="flex gap-3">
-                            <button className="p-4 bg-slate-50 hover:bg-slate-100 text-slate-500 rounded-2xl transition-all active:scale-95" title="Print PO">
+                            <button onClick={() => window.print()} className="p-4 bg-slate-50 hover:bg-slate-100 text-slate-500 rounded-2xl transition-all active:scale-95" title="Print PO">
                                 <Printer size={18}/>
                             </button>
                             {po.status === 'PENDING' ? (

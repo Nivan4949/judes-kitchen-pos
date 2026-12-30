@@ -14,7 +14,7 @@ interface PaymentModalProps {
 }
 
 const PaymentModal: React.FC<PaymentModalProps> = ({ onPaymentComplete, onClose }) => {
-  const { cart, customer, setCustomer, getTotals, loyaltyPointsRedeemed, appliedPoints, setLoyaltyDiscount, setManualDiscount } = usePOSStore();
+  const { cart, customer, setCustomer, getTotals, appliedPoints, setLoyaltyDiscount, setManualDiscount } = usePOSStore();
   const { settings } = useRestaurantStore();
   const { subtotal, taxTotal, grandTotal, roundedTotal, loyaltyDiscount, manualDiscount } = getTotals();
 
@@ -38,21 +38,27 @@ const PaymentModal: React.FC<PaymentModalProps> = ({ onPaymentComplete, onClose 
     }
   }, [roundedTotal, isAmountCustom]);
 
+  const submitPaymentRef = React.useRef<() => Promise<void>>(async () => {});
+  const onCloseRef = React.useRef(onClose);
+  const loadingRef = React.useRef(loading);
+  onCloseRef.current = onClose;
+  loadingRef.current = loading;
+
   // Hardware Keyboard Support
   useEffect(() => {
     const handleKeys = (e: KeyboardEvent) => {
       if (e.key === 'Enter') {
         e.preventDefault();
-        if (!loading) {
-          submitPayment();
+        if (!loadingRef.current) {
+          void submitPaymentRef.current();
         }
-      } else if (e.key === 'Escape' && !loading) {
-        onClose();
+      } else if (e.key === 'Escape' && !loadingRef.current) {
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', handleKeys);
     return () => window.removeEventListener('keydown', handleKeys);
-  }, [amountPaid, loading]);
+  }, []);
 
   const isCreditMode = paymentMethod === 'CREDIT';
   const numAmount = parseFloat(amountPaid) || 0;
@@ -87,12 +93,17 @@ const PaymentModal: React.FC<PaymentModalProps> = ({ onPaymentComplete, onClose 
     }
   };
 
+  submitPaymentRef.current = submitPayment;
+
   const handleKeypadInput = (val: string) => {
     setAmountPaid((prev: string) => {
-      // Clear on first edit or if zero
-      if (!isAmountCustom || prev === '0') {
+      // Clear on first edit or if zero (unless entering a decimal point)
+      if (!isAmountCustom || (prev === '0' && val !== '.')) {
         setIsAmountCustom(true);
-        return val;
+        return val === '.' ? '0.' : val;
+      }
+      if (val === '.' && prev.includes('.')) {
+        return prev;
       }
       return prev + val;
     });

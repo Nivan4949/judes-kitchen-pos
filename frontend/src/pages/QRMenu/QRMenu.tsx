@@ -106,8 +106,8 @@ const QRMenu = () => {
   const addCustomizedToCart = () => {
     if (!customizingProduct) return;
     
-    const basePrice = selectedVariant ? selectedVariant.price : customizingProduct.sellingPrice;
-    const modifiersPrice = selectedModifiers.reduce((sum, m) => sum + m.price, 0);
+    const basePrice = selectedVariant ? (Number(selectedVariant.price) || 0) : (Number(customizingProduct.sellingPrice) || 0);
+    const modifiersPrice = selectedModifiers.reduce((sum, m) => sum + (Number(m.price) || 0), 0);
     const finalPrice = basePrice + modifiersPrice;
 
     // Check matching variant + modifiers in existing cart
@@ -187,6 +187,7 @@ const QRMenu = () => {
 
       await api.post('/orders/qr-request', payload);
       setOrderSubmitted(true);
+      setIsCartOpen(false);
       setCart([]);
     } catch (err) {
       console.error(err);
@@ -228,7 +229,7 @@ const QRMenu = () => {
           Your order has been sent to our kitchen team. Staff will verify and approve your request shortly. Sit back and relax!
         </p>
         <button 
-          onClick={() => setOrderSubmitted(false)}
+          onClick={() => { setOrderSubmitted(false); setIsCartOpen(false); }}
           className="px-6 py-3 bg-orange-600 hover:bg-orange-500 rounded-xl font-bold text-xs uppercase tracking-widest transition-all"
         >
           View Menu Again
@@ -341,7 +342,7 @@ const QRMenu = () => {
                           : 'bg-white/5 border-white/5 text-slate-400 hover:bg-white/10'
                       }`}
                     >
-                      {v.name} (+₹{v.price})
+                      {v.name} (₹{Number(v.price) || 0})
                     </button>
                   ))}
                 </div>
@@ -366,7 +367,7 @@ const QRMenu = () => {
                         }`}
                       >
                         <span className="text-xs font-bold uppercase tracking-wide">{addon.name}</span>
-                        <span className="text-xs font-black">₹{addon.price}</span>
+                        <span className="text-xs font-black">₹{Number(addon.price) || 0}</span>
                       </button>
                     );
                   })}

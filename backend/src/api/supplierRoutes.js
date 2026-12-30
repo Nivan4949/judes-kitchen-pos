@@ -1,9 +1,10 @@
 const express = require('express');
 const router = express.Router();
 const prisma = require('../config/prisma');
+const auth = require('../middleware/auth');
 
 // Get all suppliers
-router.get('/', async (req, res) => {
+router.get('/', auth(['ADMIN', 'MANAGER', 'CASHIER']), async (req, res) => {
   try {
     const { search, activeOnly } = req.query;
     const suppliers = await prisma.supplier.findMany({
@@ -29,27 +30,38 @@ router.get('/', async (req, res) => {
 });
 
 // Create supplier
-router.post('/', async (req, res) => {
+router.post('/', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
-    const { name, phone, email, gstNo, address, openingBalance } = req.body;
+    const { name, phone, email, gstNo, address, openingBalance } = req.body || {};
+    if (typeof name !== 'string' || name.trim().length === 0) {
+      return res.status(400).json({ error: 'Supplier name is required' });
+    }
+    const parsedOpening = openingBalance !== undefined ? Number(openingBalance) : 0;
+    if (!Number.isFinite(parsedOpening)) {
+      return res.status(400).json({ error: 'openingBalance must be a valid number' });
+    }
+
     const supplier = await prisma.supplier.create({
       data: {
-        name,
+        name: name.trim(),
         phone: phone || null,
         email: email || null,
         gstNo: gstNo || null,
         address: address || null,
-        openingBalance: Number(openingBalance) || 0
+        openingBalance: parsedOpening
       }
     });
     res.json(supplier);
   } catch (error) {
+    if (error.code === 'P2002') {
+      return res.status(409).json({ error: 'A supplier with this phone number already exists' });
+    }
     res.status(500).json({ error: error.message });
   }
 });
 
 // GET /ledger
-router.get('/:id/ledger', async (req, res) => {
+router.get('/:id/ledger', auth(['ADMIN', 'MANAGER', 'CASHIER']), async (req, res) => {
   try {
     const { id } = req.params;
     const supplier = await prisma.supplier.findUnique({
@@ -69,7 +81,7 @@ router.get('/:id/ledger', async (req, res) => {
 
     // Construct Ledger
     let transactions = [];
-    
+
     // 1. Opening Balance (Credit)
     transactions.push({
       date: supplier.createdAt,
@@ -88,42 +100,43 @@ router.get('/:id/ledger', async (req, res) => {
         description: `Purchase Invoice: ${p.invoiceNo}`,
         debit: 0,
         credit: p.grandTotal,
+        balanceDue: p.balanceDue,
         id: p.id
       });
 
       // Payments made against this purchase -> Decreases what we owe (Debit)
       p.payments.forEach(pay => {
-         transactions.push({
-            date: pay.date,
-            type: 'PAYMENT',
-            reference: p.invoiceNo,
-            description: `Payment for ${p.invoiceNo} (${pay.method})`,
-            debit: pay.amount,
-            credit: 0,
-            id: pay.id
-         });
+        transactions.push({
+          date: pay.date,
+          type: 'PAYMENT',
+          reference: p.invoiceNo,
+          description: `Payment for ${p.invoiceNo} (${pay.method})`,
+          debit: pay.amount,
+          credit: 0,
+          id: pay.id
+        });
       });
     });
 
     // 3. Raw Material Purchases (from Recipe & Raw Materials -> Procurement)
+    // Only match strictly by supplierId when present; fallback by name ONLY when supplierId IS NULL
     const rawPurchases = await prisma.$queryRaw`
       SELECT id, "invoiceNo", "totalAmount", status, "paymentMode", "paymentStatus", date
       FROM "RawMaterialPurchase"
       WHERE status != 'CANCELLED'
-        AND (
-          "supplierId" = ${id}
-          OR ("supplierId" IS NULL AND LOWER(TRIM("supplierName")) = LOWER(TRIM(${supplier.name})))
-        )
+        AND "supplierId" = ${id}
       ORDER BY date ASC
     `;
 
     rawPurchases.forEach(rmp => {
+      if (rmp.status === 'CANCELLED') return;
       const amount = Number(rmp.totalAmount) || 0;
+      const statusSuffix = rmp.paymentStatus && rmp.paymentStatus !== 'PAID' ? ` (${rmp.paymentStatus})` : '';
       transactions.push({
         date: rmp.date,
         type: 'PURCHASE',
         reference: rmp.invoiceNo,
-        description: `Raw Material Purchase: ${rmp.invoiceNo}`,
+        description: `Raw Material Purchase: ${rmp.invoiceNo}${statusSuffix}`,
         debit: 0,
         credit: amount,
         id: rmp.id
@@ -187,7 +200,7 @@ router.get('/:id/ledger', async (req, res) => {
 });
 
 // GET /history
-router.get('/:id/history', async (req, res) => {
+router.get('/:id/history', auth(['ADMIN', 'MANAGER', 'CASHIER']), async (req, res) => {
   try {
     const { id } = req.params;
     const history = await prisma.purchase.findMany({
@@ -206,7 +219,7 @@ router.get('/:id/history', async (req, res) => {
 });
 
 // GET /:id
-router.get('/:id', async (req, res) => {
+router.get('/:id', auth(['ADMIN', 'MANAGER', 'CASHIER']), async (req, res) => {
   try {
     const { id } = req.params;
     const supplier = await prisma.supplier.findUnique({
@@ -225,56 +238,113 @@ router.get('/:id', async (req, res) => {
   }
 });
 
-// Update supplier
-router.put('/:id', async (req, res) => {
+// Update supplier (only update provided fields)
+router.put('/:id', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const { id } = req.params;
-    const { name, phone, email, gstNo, address, openingBalance, is_active } = req.body;
+    const { name, phone, email, gstNo, address, openingBalance, is_active } = req.body || {};
+    const data = {};
+
+    if (name !== undefined) {
+      if (typeof name !== 'string' || name.trim().length === 0) {
+        return res.status(400).json({ error: 'Supplier name must be a non-empty string' });
+      }
+      data.name = name.trim();
+    }
+    if (phone !== undefined) data.phone = phone || null;
+    if (email !== undefined) data.email = email || null;
+    if (gstNo !== undefined) data.gstNo = gstNo || null;
+    if (address !== undefined) data.address = address || null;
+    if (openingBalance !== undefined) {
+      const parsedOpening = Number(openingBalance);
+      if (!Number.isFinite(parsedOpening)) {
+        return res.status(400).json({ error: 'openingBalance must be a valid number' });
+      }
+      data.openingBalance = parsedOpening;
+    }
+    if (is_active !== undefined) {
+      if (typeof is_active !== 'boolean') {
+        return res.status(400).json({ error: 'is_active must be a boolean' });
+      }
+      data.is_active = is_active;
+    }
+
     const supplier = await prisma.supplier.update({
       where: { id },
-      data: {
-        name,
-        phone: phone || null,
-        email: email || null,
-        gstNo: gstNo || null,
-        address: address || null,
-        openingBalance: Number(openingBalance) || 0,
-        is_active
-      }
+      data
     });
     res.json(supplier);
   } catch (error) {
+    if (error.code === 'P2002') {
+      return res.status(409).json({ error: 'A supplier with this phone number already exists' });
+    }
+    if (error.code === 'P2025') {
+      return res.status(404).json({ error: 'Supplier not found' });
+    }
     res.status(500).json({ error: error.message });
   }
 });
 
 // Toggle inactive status
-router.patch('/:id/status', async (req, res) => {
+router.patch('/:id/status', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const { id } = req.params;
-    const { is_active } = req.body;
-    
-    if (is_active === undefined) return res.status(400).json({ message: 'is_active is required' });
-    
+    const { is_active } = req.body || {};
+
+    if (typeof is_active !== 'boolean') {
+      return res.status(400).json({ message: 'is_active (boolean) is required' });
+    }
+
     const supplier = await prisma.supplier.update({
       where: { id },
       data: { is_active }
     });
     res.json(supplier);
   } catch (error) {
+    if (error.code === 'P2025') {
+      return res.status(404).json({ error: 'Supplier not found' });
+    }
     res.status(500).json({ error: error.message });
   }
 });
 
-// Delete supplier (soft delete or hard delete if no relations)
-router.delete('/:id', async (req, res) => {
+// Delete supplier (hard delete only if no linked records exist)
+router.delete('/:id', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const { id } = req.params;
-    
-    // Check for existing purchases
-    const purchasesCount = await prisma.purchase.count({ where: { supplierId: id } });
-    if (purchasesCount > 0) {
-       return res.status(400).json({ error: 'Cannot delete supplier with existing purchases. Please disable them instead.' });
+
+    const [
+      purchasesCount,
+      purchaseOrdersCount,
+      purchaseReturnsCount,
+      purchasePaymentsCount,
+      rawMaterialPurchasesCount
+    ] = await Promise.all([
+      prisma.purchase.count({ where: { supplierId: id } }),
+      prisma.purchaseOrder.count({ where: { supplierId: id } }),
+      prisma.purchaseReturn.count({ where: { supplierId: id } }),
+      prisma.purchasePayment.count({ where: { supplierId: id } }),
+      prisma.rawMaterialPurchase.count({ where: { supplierId: id } })
+    ]);
+
+    const totalRefs =
+      purchasesCount +
+      purchaseOrdersCount +
+      purchaseReturnsCount +
+      purchasePaymentsCount +
+      rawMaterialPurchasesCount;
+
+    if (totalRefs > 0) {
+      return res.status(409).json({
+        error: 'Cannot delete supplier with existing purchases, orders, returns, payments, or raw material purchases. Please disable them instead.',
+        counts: {
+          purchases: purchasesCount,
+          purchaseOrders: purchaseOrdersCount,
+          purchaseReturns: purchaseReturnsCount,
+          purchasePayments: purchasePaymentsCount,
+          rawMaterialPurchases: rawMaterialPurchasesCount
+        }
+      });
     }
 
     await prisma.supplier.delete({
@@ -282,6 +352,9 @@ router.delete('/:id', async (req, res) => {
     });
     res.json({ message: 'Supplier deleted successfully' });
   } catch (error) {
+    if (error.code === 'P2025') {
+      return res.status(404).json({ error: 'Supplier not found' });
+    }
     res.status(500).json({ error: error.message });
   }
 });

@@ -105,7 +105,7 @@ const WhatsAppShareModal: React.FC<WhatsAppShareModalProps> = ({ onClose, onProc
           <CustomerSelectionModal 
             onClose={() => setIsCustomerSearchOpen(false)}
             onSelect={(c) => {
-              setPhoneNumber(c.phone.replace(/\D/g, '').slice(-10));
+              setPhoneNumber((c.phone || '').replace(/\D/g, '').slice(-10));
               setIsCustomerSearchOpen(false);
             }}
           />

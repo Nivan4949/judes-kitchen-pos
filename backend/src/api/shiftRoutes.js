@@ -48,8 +48,9 @@ router.get('/history', auth(['ADMIN', 'MANAGER']), async (req, res) => {
 // Open a new shift
 router.post('/open', auth(['ADMIN', 'MANAGER', 'CASHIER']), async (req, res) => {
   const { openingCash } = req.body;
-  if (openingCash === undefined || openingCash < 0) {
-    return res.status(400).json({ error: 'Valid opening cash is required' });
+  const parsedOpeningCash = Number(openingCash);
+  if (openingCash === undefined || openingCash === null || openingCash === '' || !Number.isFinite(parsedOpeningCash) || parsedOpeningCash < 0) {
+    return res.status(400).json({ error: 'Valid non-negative opening cash is required' });
   }
 
   try {
@@ -68,8 +69,8 @@ router.post('/open', auth(['ADMIN', 'MANAGER', 'CASHIER']), async (req, res) => 
     const newShift = await prisma.shift.create({
       data: {
         cashierId: req.user.id,
-        cashierName: req.user.name,
-        openingCash: parseFloat(openingCash),
+        cashierName: req.user.name || req.user.username || 'Cashier',
+        openingCash: parsedOpeningCash,
         status: 'OPEN'
       }
     });
@@ -83,9 +84,10 @@ router.post('/open', auth(['ADMIN', 'MANAGER', 'CASHIER']), async (req, res) => 
 // Close active shift
 router.post('/close', auth(['ADMIN', 'MANAGER', 'CASHIER']), async (req, res) => {
   const { actualClosingCash, notes } = req.body;
+  const parsedClosingCash = Number(actualClosingCash);
 
-  if (actualClosingCash === undefined || actualClosingCash < 0) {
-    return res.status(400).json({ error: 'Actual closing cash is required' });
+  if (actualClosingCash === undefined || actualClosingCash === null || actualClosingCash === '' || !Number.isFinite(parsedClosingCash) || parsedClosingCash < 0) {
+    return res.status(400).json({ error: 'Valid non-negative actual closing cash is required' });
   }
 
   try {
@@ -102,7 +104,7 @@ router.post('/close', auth(['ADMIN', 'MANAGER', 'CASHIER']), async (req, res) =>
 
     const stats = await getShiftStats(activeShift.cashierId, activeShift.openingTime);
     const expectedClosingCash = activeShift.openingCash + stats.cashSales - stats.expenses - stats.refunds;
-    const differenceAmount = parseFloat(actualClosingCash) - expectedClosingCash;
+    const differenceAmount = parsedClosingCash - expectedClosingCash;
 
     const closedShift = await prisma.shift.update({
       where: { id: activeShift.id },
@@ -117,7 +119,7 @@ router.post('/close', auth(['ADMIN', 'MANAGER', 'CASHIER']), async (req, res) =>
         refunds: stats.refunds,
         discounts: stats.discounts,
         expectedClosingCash,
-        actualClosingCash: parseFloat(actualClosingCash),
+        actualClosingCash: parsedClosingCash,
         differenceAmount,
         notes: notes || null
       }
@@ -131,11 +133,12 @@ router.post('/close', auth(['ADMIN', 'MANAGER', 'CASHIER']), async (req, res) =>
 
 // Helper to calculate sales, expenses, discounts, and refunds for a shift time window
 async function getShiftStats(cashierId, openingTime) {
-  // 1. Get orders created by this cashier during shift
+  // 1. Get valid orders created by this cashier during shift
   const orders = await prisma.order.findMany({
     where: {
       creatorId: cashierId,
-      createdAt: { gte: openingTime }
+      createdAt: { gte: openingTime },
+      status: { notIn: ['PENDING_APPROVAL', 'CANCELLED'] }
     },
     include: {
       payments: true
@@ -154,7 +157,7 @@ async function getShiftStats(cashierId, openingTime) {
 
     order.payments.forEach(payment => {
       if (payment.status === 'SUCCESS') {
-        const method = payment.method.toUpperCase();
+        const method = (payment.method || '').toUpperCase();
         if (method === 'CASH') cashSales += payment.amount;
         else if (method === 'UPI') upiSales += payment.amount;
         else if (method === 'CARD') cardSales += payment.amount;
@@ -162,10 +165,31 @@ async function getShiftStats(cashierId, openingTime) {
     });
   });
 
-  // 2. Get expenses recorded after shift opening (usually paid from drawer cash)
+  // Also include credit settlement payments collected during this shift for earlier orders
+  const priorOrderSettlements = await prisma.payment.findMany({
+    where: {
+      createdAt: { gte: openingTime },
+      status: 'SUCCESS',
+      order: {
+        creatorId: cashierId,
+        createdAt: { lt: openingTime },
+        status: { notIn: ['PENDING_APPROVAL', 'CANCELLED'] }
+      }
+    }
+  });
+
+  priorOrderSettlements.forEach(payment => {
+    const method = (payment.method || '').toUpperCase();
+    if (method === 'CASH') cashSales += payment.amount;
+    else if (method === 'UPI') upiSales += payment.amount;
+    else if (method === 'CARD') cardSales += payment.amount;
+  });
+
+  // 2. Get non-discount expenses recorded after shift opening (paid from drawer cash)
   const expensesList = await prisma.expense.findMany({
     where: {
-      createdAt: { gte: openingTime }
+      createdAt: { gte: openingTime },
+      type: { not: 'Discount' }
     }
   });
   const expenses = expensesList.reduce((sum, e) => sum + e.amount, 0);

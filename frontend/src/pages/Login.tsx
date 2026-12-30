@@ -10,6 +10,7 @@ const LoginPage = () => {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [showDeviceReg, setShowDeviceReg] = useState(false);
+  const [regError, setRegError] = useState('');
   const [regData, setRegData] = useState({ licenseKey: '', deviceName: '' });
   const login = useAuthStore((state) => state.login);
 
@@ -42,6 +43,7 @@ const LoginPage = () => {
   const handleRegisterDevice = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
+    setRegError('');
     try {
       const deviceId = localStorage.getItem('deviceId');
       await api.post('/auth/register-device', { 
@@ -51,8 +53,9 @@ const LoginPage = () => {
       });
       alert('Registration request sent! Please wait for admin approval.');
       setShowDeviceReg(false);
+      setRegError('');
     } catch (err: any) {
-      setError(err.response?.data?.message || 'Registration failed.');
+      setRegError(err.response?.data?.message || err.response?.data?.error || 'Registration failed.');
     } finally {
       setLoading(false);
     }
@@ -155,12 +158,22 @@ const LoginPage = () => {
                             value={regData.licenseKey}
                             onChange={e => setRegData({...regData, licenseKey: e.target.value})}
                         />
-                        <button className="w-full bg-white text-slate-900 font-black py-4 rounded-xl">
-                            REQUEST ACCESS
+                        {regError && (
+                            <div className="flex items-center gap-2 text-red-400 bg-red-500/10 p-3 rounded-xl border border-red-500/20 text-sm font-medium">
+                                <AlertCircle size={16} className="shrink-0" />
+                                <span>{regError}</span>
+                            </div>
+                        )}
+                        <button
+                            type="submit"
+                            disabled={loading}
+                            className="w-full bg-white text-slate-900 font-black py-4 rounded-xl disabled:opacity-50"
+                        >
+                            {loading ? 'SUBMITTING...' : 'REQUEST ACCESS'}
                         </button>
                         <button 
                             type="button" 
-                            onClick={() => setShowDeviceReg(false)}
+                            onClick={() => { setShowDeviceReg(false); setRegError(''); }}
                             className="w-full text-slate-500 font-bold text-sm"
                         >
                             CANCEL

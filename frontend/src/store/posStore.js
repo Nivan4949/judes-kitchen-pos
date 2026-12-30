@@ -46,10 +46,19 @@ const usePOSStore = create(
         deliveryCharge: charges.deliveryCharge !== undefined ? charges.deliveryCharge : state.deliveryCharge
       })),
 
-      updatePrice: (productId, price) => set((state) => ({
-        cart: state.cart.map((item) => 
-          item.id === productId ? { ...item, sellingPrice: Math.max(0, price) } : item
-        ),
+      updatePrice: (lineId, price) => set((state) => ({
+        cart: state.cart.map((item) => {
+          if ((item.cartLineId || item.id) === lineId) {
+            const nextPrice = Math.max(0, Number(price) || 0);
+            const modifiersPrice = Number(item.modifiersPrice) || 0;
+            return {
+              ...item,
+              sellingPrice: nextPrice,
+              finalPrice: nextPrice + modifiersPrice
+            };
+          }
+          return item;
+        }),
       })),
 
       addToCart: (product, quantity = 1, selectedVariant = null, selectedModifiers = [], itemNotes = '') => set((state) => {
@@ -63,9 +72,9 @@ const usePOSStore = create(
         const existingItem = state.cart.find((item) => item.cartLineId === cartLineId);
         
         // Compute price based on variant and modifiers
-        let itemPrice = product.sellingPrice;
+        let itemPrice = Number(product.sellingPrice) || 0;
         if (selectedVariant) {
-          itemPrice = selectedVariant.price;
+          itemPrice = Number(selectedVariant.price) || 0;
         }
         
         const modifiersPrice = selectedModifiers.reduce((sum, m) => sum + (Number(m.price) || 0), 0);
@@ -120,7 +129,7 @@ const usePOSStore = create(
         return {
           cart: state.cart.map((item) => {
             if (item.cartLineId === cartLineId) {
-              const itemPrice = variant ? variant.price : item.sellingPrice;
+              const itemPrice = variant ? (Number(variant.price) || 0) : (Number(item.sellingPrice) || 0);
               const modifiersPrice = modifiers.reduce((sum, m) => sum + (Number(m.price) || 0), 0);
               return {
                 ...item,
@@ -143,6 +152,7 @@ const usePOSStore = create(
         manualDiscount: 0, 
         appliedPoints: 0,
         activeOrderId: null,
+        waiterName: '',
         tableName: '',
         tableId: '',
         notes: '',
@@ -162,6 +172,7 @@ const usePOSStore = create(
 
         const orderToHold = {
           id: 'HOLD-' + Date.now().toString().slice(-6),
+          activeOrderId: state.activeOrderId,
           orderType: state.orderType,
           waiterName: state.waiterName,
           tableName: state.tableName,
@@ -184,6 +195,8 @@ const usePOSStore = create(
           loyaltyDiscount: 0,
           manualDiscount: 0,
           appliedPoints: 0,
+          activeOrderId: null,
+          waiterName: '',
           tableName: '',
           tableId: '',
           notes: '',
@@ -199,10 +212,11 @@ const usePOSStore = create(
 
         return {
           cart: order.cart,
+          activeOrderId: order.activeOrderId || null,
           orderType: order.orderType,
-          waiterName: order.waiterName,
-          tableName: order.tableName,
-          tableId: order.tableId,
+          waiterName: order.waiterName || '',
+          tableName: order.tableName || '',
+          tableId: order.tableId || '',
           customer: order.customer,
           parcelCharge: order.parcelCharge,
           deliveryCharge: order.deliveryCharge,
@@ -222,23 +236,29 @@ const usePOSStore = create(
       // Load active running order directly into POS (e.g. from table management floor layout)
       loadRunningOrder: (order, items) => {
         // Map DB items to cart structure
-        const cartItems = items.map((item) => {
-          const modifiersPrice = Array.isArray(item.modifiers) 
-            ? item.modifiers.reduce((sum, m) => sum + (Number(m.price) || 0), 0) 
-            : 0;
-          
+        const cartItems = (items || []).map((item) => {
+          const product = item.product || null;
+          const modifiers = Array.isArray(item.modifiers) ? item.modifiers : [];
+          const modifiersPrice = modifiers.reduce((sum, m) => sum + (Number(m.price) || 0), 0);
+          const itemPrice = Number(item.price) || 0;
+          const productId = item.productId || product?.id;
+          const modifierKey = modifiers.map((m) => m.name).sort().join(',');
+          const variantKey = item.variant || '';
+          const cartLineId = productId ? `${productId}-${variantKey}-${modifierKey}` : item.id;
+
           return {
-            ...item.product,
-            cartLineId: item.id,
-            id: item.productId,
-            quantity: item.quantity,
-            originalQuantity: item.quantity,
-            sellingPrice: item.price,
+            ...(product || {}),
+            cartLineId,
+            id: productId,
+            name: item.name || product?.name || 'Item',
+            quantity: Number(item.quantity) || 0,
+            originalQuantity: Number(item.quantity) || 0,
+            sellingPrice: itemPrice,
             modifiersPrice,
-            selectedVariant: item.variant ? { name: item.variant, price: item.price } : null,
-            selectedModifiers: item.modifiers || [],
+            selectedVariant: item.variant ? { name: item.variant, price: itemPrice } : null,
+            selectedModifiers: modifiers,
             notes: item.notes || '',
-            finalPrice: item.price + modifiersPrice
+            finalPrice: itemPrice + modifiersPrice
           };
         });
 
@@ -271,9 +291,12 @@ const usePOSStore = create(
           (acc, item) => acc + (((item.sellingPrice + (item.modifiersPrice || 0)) * ((item.gstRate || 0) / 100)) * (item.quantity || 0)),
           0
         );
-        const savings = cart.reduce(
-          (acc, item) => acc + ((item.mrp || item.sellingPrice || 0) - item.sellingPrice) * (item.quantity || 0),
-          0
+        const savings = Math.max(
+          0,
+          cart.reduce(
+            (acc, item) => acc + ((Number(item.mrp) || Number(item.sellingPrice) || 0) - (Number(item.sellingPrice) || 0)) * (Number(item.quantity) || 0),
+            0
+          )
         );
         
         const grandTotal = Math.max(0, subtotal + taxTotal + parcelCharge + deliveryCharge - (loyaltyDiscount || 0) - (manualDiscount || 0));

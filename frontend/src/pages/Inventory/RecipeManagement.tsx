@@ -119,15 +119,27 @@ const RecipeManagement = () => {
     }
   };
 
-  const fetchProcureHistory = async () => {
+  const fetchProcureHistory = async (overrides?: {
+    search?: string;
+    supplier?: string;
+    startDate?: string;
+    endDate?: string;
+    status?: string;
+  }) => {
     try {
       setLoading(true);
+      const searchVal = overrides?.search ?? historySearch;
+      const supplierVal = overrides?.supplier ?? historySupplierFilter;
+      const startVal = overrides?.startDate ?? historyStartDate;
+      const endVal = overrides?.endDate ?? historyEndDate;
+      const statusVal = overrides?.status ?? historyStatusFilter;
+
       const params: any = {};
-      if (historySearch) params.search = historySearch;
-      if (historySupplierFilter) params.supplier = historySupplierFilter;
-      if (historyStartDate) params.startDate = historyStartDate;
-      if (historyEndDate) params.endDate = historyEndDate;
-      if (historyStatusFilter && historyStatusFilter !== 'ALL') params.status = historyStatusFilter;
+      if (searchVal) params.search = searchVal;
+      if (supplierVal) params.supplier = supplierVal;
+      if (startVal) params.startDate = startVal;
+      if (endVal) params.endDate = endVal;
+      if (statusVal && statusVal !== 'ALL') params.status = statusVal;
 
       const res = await api.get('/inventory/purchases', { params });
       setProcureHistory(res.data || []);
@@ -549,7 +561,7 @@ const RecipeManagement = () => {
                           <span className={`px-2.5 py-1 rounded-full text-xs font-black inline-flex items-center gap-1 ${
                             isLow ? 'bg-red-100 text-red-600' : 'bg-emerald-100 text-emerald-600'
                           }`}>
-                            {raw.stockQuantity.toFixed(3)} {raw.unit}
+                            {Number(raw.stockQuantity ?? 0).toFixed(3)} {raw.unit}
                             {isLow && <AlertTriangle size={12} />}
                           </span>
                         </td>
@@ -674,7 +686,7 @@ const RecipeManagement = () => {
                 />
 
                 <button
-                  onClick={fetchProcureHistory}
+                  onClick={() => fetchProcureHistory()}
                   className="px-4 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors"
                 >
                   <Filter size={14} /> Filter
@@ -688,7 +700,13 @@ const RecipeManagement = () => {
                       setHistoryStartDate('');
                       setHistoryEndDate('');
                       setHistoryStatusFilter('ALL');
-                      setTimeout(fetchProcureHistory, 50);
+                      fetchProcureHistory({
+                        search: '',
+                        supplier: '',
+                        startDate: '',
+                        endDate: '',
+                        status: 'ALL'
+                      });
                     }}
                     className="p-2 text-slate-400 hover:text-slate-700 font-bold text-xs transition-colors"
                     title="Reset filters"
@@ -763,15 +781,15 @@ const RecipeManagement = () => {
                         </td>
 
                         <td className="px-5 py-4 font-medium text-slate-600">
-                          ₹{(purchase.subtotal || purchase.totalAmount).toFixed(2)}
+                          ₹{Number(purchase.subtotal ?? purchase.totalAmount ?? 0).toFixed(2)}
                         </td>
 
                         <td className="px-5 py-4 font-bold text-emerald-600">
-                          ₹{(purchase.taxTotal || 0).toFixed(2)}
+                          ₹{Number(purchase.taxTotal ?? 0).toFixed(2)}
                         </td>
 
                         <td className="px-5 py-4 font-black text-slate-900 text-sm whitespace-nowrap">
-                          ₹{purchase.totalAmount.toFixed(2)}
+                          ₹{Number(purchase.totalAmount ?? 0).toFixed(2)}
                         </td>
 
                         <td className="px-5 py-4 text-center">
@@ -854,7 +872,7 @@ const RecipeManagement = () => {
                 >
                   <option value="">-- Choose Ingredient --</option>
                   {rawMaterials.map(r => (
-                    <option key={r.id} value={r.id}>{r.name} (In Stock: {r.stockQuantity.toFixed(2)} {r.unit})</option>
+                    <option key={r.id} value={r.id}>{r.name} (In Stock: {Number(r.stockQuantity ?? 0).toFixed(2)} {r.unit})</option>
                   ))}
                 </select>
 
@@ -1465,7 +1483,7 @@ const RecipeManagement = () => {
                 </div>
                 <div>
                   <span className="text-[10px] font-bold text-slate-400 block uppercase">Grand Total</span>
-                  <span className="font-black text-slate-900">₹{selectedPurchaseDetails.totalAmount.toFixed(2)}</span>
+                  <span className="font-black text-slate-900">₹{Number(selectedPurchaseDetails.totalAmount ?? 0).toFixed(2)}</span>
                 </div>
               </div>
 
@@ -1488,9 +1506,9 @@ const RecipeManagement = () => {
                         <tr key={i} className="hover:bg-slate-50/50">
                           <td className="px-4 py-3 font-bold text-slate-800">{item.rawMaterialName}</td>
                           <td className="px-4 py-3 font-medium text-slate-600">{item.quantity} {item.unit || 'kg'}</td>
-                          <td className="px-4 py-3 font-medium text-slate-600">₹{item.price.toFixed(2)}</td>
+                          <td className="px-4 py-3 font-medium text-slate-600">₹{Number(item.price ?? 0).toFixed(2)}</td>
                           <td className="px-4 py-3 font-medium text-emerald-600">{item.taxPercent || 0}%</td>
-                          <td className="px-4 py-3 font-bold text-slate-900 text-right">₹{item.total.toFixed(2)}</td>
+                          <td className="px-4 py-3 font-bold text-slate-900 text-right">₹{Number(item.total ?? 0).toFixed(2)}</td>
                         </tr>
                       ))}
                     </tbody>

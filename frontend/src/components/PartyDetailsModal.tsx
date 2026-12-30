@@ -200,8 +200,16 @@ const PartyDetailsModal: React.FC<PartyDetailsModalProps> = ({ partyId, onClose,
                       
                       <div className="flex items-center gap-8">
                          <div className="text-right">
-                            <p className="text-xl font-black text-slate-900">₹{order.grandTotal.toFixed(0)}</p>
-                            <span className="text-[10px] font-black uppercase tracking-widest text-emerald-500 bg-emerald-50 px-2 py-0.5 rounded-md">Success</span>
+                            <p className="text-xl font-black text-slate-900">₹{order.grandTotal?.toFixed(0) ?? '0'}</p>
+                            {(() => {
+                              const statusLabel = order.status || (Number(order.balance) > 0 ? 'Pending' : 'Paid');
+                              const isPaid = Number(order.balance ?? 0) <= 0 && statusLabel !== 'CANCELLED';
+                              return (
+                                <span className={`text-[10px] font-black uppercase tracking-widest px-2 py-0.5 rounded-md ${isPaid ? 'text-emerald-600 bg-emerald-50' : 'text-amber-600 bg-amber-50'}`}>
+                                  {statusLabel}
+                                </span>
+                              );
+                            })()}
                          </div>
                          <button 
                           onClick={() => setSelectedBill({ id: order.id, type: 'SALE' })}

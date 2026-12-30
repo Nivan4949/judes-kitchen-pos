@@ -33,7 +33,7 @@ const BillDetailsModal: React.FC<BillDetailsModalProps> = ({ billId, type, onClo
 
   useEffect(() => {
     fetchBill();
-  }, [billId]);
+  }, [billId, type]);
 
   useEffect(() => {
     if (isEditing && products.length === 0) {
@@ -91,18 +91,33 @@ const BillDetailsModal: React.FC<BillDetailsModalProps> = ({ billId, type, onClo
 
     setSaving(true);
     try {
-      const subtotal = items.reduce((sum, i) => sum + ( (i.price || i.sellingPrice) * i.quantity), 0);
-      const taxTotal = items.reduce((sum, i) => sum + ( (i.price || i.sellingPrice) * ( (i.product?.gstRate || 0) / 100) * i.quantity), 0);
-      const grandTotal = subtotal + taxTotal;
+      const subtotal = items.reduce((sum, i) => sum + ((Number(i.price ?? i.sellingPrice) || 0) * (Number(i.quantity) || 0)), 0);
+      const taxTotal = items.reduce((sum, i) => sum + ((Number(i.price ?? i.sellingPrice) || 0) * ((Number(i.product?.gstRate) || 0) / 100) * (Number(i.quantity) || 0)), 0);
+      const discount = Number(bill.discount) || 0;
+      const totalDiscount = Number(bill.totalDiscount) || 0;
+      const parcelCharge = Number(bill.parcelCharge) || 0;
+      const deliveryCharge = Number(bill.deliveryCharge) || 0;
+      const effectiveDiscount = type === 'PURCHASE' ? totalDiscount : discount;
+      const effectiveCharges = type === 'SALE' ? (parcelCharge + deliveryCharge) : 0;
+      const grandTotal = Math.max(0, subtotal + taxTotal + effectiveCharges - effectiveDiscount);
 
-      const payload = {
+      const payload: any = {
         ...bill,
         orderItems: items,
         purchaseItems: items, // reuse for both
         subtotal,
         taxTotal,
+        discount,
+        totalDiscount,
+        parcelCharge,
+        deliveryCharge,
         grandTotal
       };
+
+      if (type === 'PURCHASE') {
+        const amountPaid = Number(bill.amountPaid) || 0;
+        payload.balanceDue = Math.max(0, grandTotal - amountPaid);
+      }
 
       const endpoint = type === 'SALE' ? `/orders/${billId}` : `/purchases/${billId}`;
       await api.put(endpoint, payload);
@@ -110,7 +125,7 @@ const BillDetailsModal: React.FC<BillDetailsModalProps> = ({ billId, type, onClo
       fetchBill();
       if (onUpdate) onUpdate();
     } catch (err) {
-      alert('Error updating bill: ' + (err as any).response?.data?.error || 'Unknown error');
+      alert('Error updating bill: ' + ((err as any).response?.data?.error || 'Unknown error'));
     } finally {
       setSaving(false);
     }
@@ -174,16 +189,20 @@ const BillDetailsModal: React.FC<BillDetailsModalProps> = ({ billId, type, onClo
                                     {isEditing ? (
                                         <div className="flex items-center gap-2">
                                             <input 
-                                                type="number" 
+                                                type="number"
+                                                step="any"
+                                                min="0"
                                                 value={item.quantity}
-                                                onChange={e => handleUpdateItem(idx, 'quantity', parseInt(e.target.value))}
+                                                onChange={e => handleUpdateItem(idx, 'quantity', parseFloat(e.target.value) || 0)}
                                                 className="w-16 px-2 py-1 bg-white border border-slate-200 rounded-lg text-xs font-black"
                                             />
                                             <span className="text-[10px] font-black text-slate-400">@ ₹</span>
                                             <input 
-                                                type="number" 
+                                                type="number"
+                                                step="any"
+                                                min="0"
                                                 value={item.price}
-                                                onChange={e => handleUpdateItem(idx, 'price', parseFloat(e.target.value))}
+                                                onChange={e => handleUpdateItem(idx, 'price', parseFloat(e.target.value) || 0)}
                                                 className="w-20 px-2 py-1 bg-white border border-slate-200 rounded-lg text-xs font-black"
                                             />
                                             <button 
@@ -240,7 +259,11 @@ const BillDetailsModal: React.FC<BillDetailsModalProps> = ({ billId, type, onClo
             <div className="flex justify-between items-center bg-white p-4 rounded-2xl border border-brand-100">
                 <span className="font-black text-brand-900 uppercase tracking-widest text-xs">Grand Total</span>
                 <span className="text-2xl font-black text-brand-primary">
-                    ₹{(isEditing ? items.reduce((sum, i) => sum + (((i.price || i.sellingPrice || 0) * i.quantity) + ((i.price || i.sellingPrice || 0) * ((i.product?.gstRate || 0) / 100) * i.quantity)), 0) : bill.grandTotal)?.toFixed(2)}
+                    ₹{(isEditing ? Math.max(0,
+                      items.reduce((sum, i) => sum + (((Number(i.price ?? i.sellingPrice) || 0) * (Number(i.quantity) || 0)) + ((Number(i.price ?? i.sellingPrice) || 0) * ((Number(i.product?.gstRate) || 0) / 100) * (Number(i.quantity) || 0))), 0)
+                      + (type === 'SALE' ? ((Number(bill.parcelCharge) || 0) + (Number(bill.deliveryCharge) || 0)) : 0)
+                      - (type === 'PURCHASE' ? (Number(bill.totalDiscount) || 0) : (Number(bill.discount) || 0))
+                    ) : bill.grandTotal)?.toFixed(2)}
                 </span>
             </div>
             {isEditing && (

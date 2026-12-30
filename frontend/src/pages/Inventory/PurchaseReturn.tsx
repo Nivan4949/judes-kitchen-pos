@@ -20,6 +20,7 @@ import api from '../../api/api';
 interface Product {
   id: string;
   name: string;
+  barcode?: string | null;
   purchasePrice: number;
   gstRate: number;
   unit: string;
@@ -128,7 +129,7 @@ const PurchaseReturn = () => {
     setReturnItems(returnItems.map(i => {
       if (i.productId === id) {
         const product = products.find(p => p.id === id);
-        const itemTax = (i.price * qty) * ((product?.gstRate || 18) / 100);
+        const itemTax = (i.price * qty) * ((product?.gstRate ?? 0) / 100);
         return { ...i, quantity: qty, taxAmount: itemTax, total: (i.price * qty) + itemTax };
       }
       return i;
@@ -213,6 +214,7 @@ const PurchaseReturn = () => {
                   value={partyName}
                   onChange={(e) => { setPartyName(e.target.value); setShowSuggestions(true); }}
                   onFocus={() => setShowSuggestions(true)}
+                  onBlur={() => setTimeout(() => setShowSuggestions(false), 150)}
                   className="w-full pl-10 pr-4 py-3 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-red-500/20 bg-slate-50/50"
                   autoComplete="off"
                 />
@@ -425,7 +427,8 @@ const PurchaseReturn = () => {
                </div>
                <div className="max-h-[400px] overflow-y-auto space-y-2 pr-2 custom-scrollbar">
                   {products.filter(p => 
-                    p.name.toLowerCase().includes(searchTerm.toLowerCase())
+                    p.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+                    (p.barcode || '').toLowerCase().includes(searchTerm.toLowerCase())
                   ).map(p => (
                     <button 
                       key={p.id}

@@ -1,19 +1,26 @@
-import React, { useEffect, useState } from 'react';
-import { ChefHat, Clock, AlertTriangle, CheckCircle, RefreshCw } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ChefHat, Clock, AlertTriangle, CheckCircle, RefreshCw, Play, CheckCheck } from 'lucide-react';
 import useRestaurantStore from '../../store/restaurantStore';
 import { io } from 'socket.io-client';
 
 const KitchenDisplay = () => {
   const { activeKots, fetchActiveKots, updateKotStatus, updateKotItemStatus } = useRestaurantStore();
   const [timeTick, setTimeTick] = useState(Date.now());
-  const [audio] = useState(() => {
-    // Simple synth beep if browser allows, otherwise empty object
-    return typeof window !== 'undefined' ? new (window.AudioContext || (window as any).webkitAudioContext)() : null;
-  });
+  const [updatingKotId, setUpdatingKotId] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const audioRef = useRef<AudioContext | null>(null);
 
   const playNotificationSound = () => {
-    if (!audio) return;
     try {
+      if (!audioRef.current && typeof window !== 'undefined') {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (AudioCtx) audioRef.current = new AudioCtx();
+      }
+      const audio = audioRef.current;
+      if (!audio) return;
+      if (audio.state === 'suspended') {
+        audio.resume().catch(() => {});
+      }
       const osc = audio.createOscillator();
       const gain = audio.createGain();
       osc.connect(gain);
@@ -25,12 +32,13 @@ const KitchenDisplay = () => {
       osc.stop(audio.currentTime + 0.15);
       
       setTimeout(() => {
-        const osc2 = audio.createOscillator();
+        if (!audioRef.current || audioRef.current.state === 'closed') return;
+        const osc2 = audioRef.current.createOscillator();
         osc2.connect(gain);
         osc2.type = 'sine';
-        osc2.frequency.setValueAtTime(880.00, audio.currentTime); // A5
+        osc2.frequency.setValueAtTime(880.00, audioRef.current.currentTime); // A5
         osc2.start();
-        osc2.stop(audio.currentTime + 0.25);
+        osc2.stop(audioRef.current.currentTime + 0.25);
       }, 180);
     } catch (e) {
       console.warn('Audio context state issue:', e);
@@ -44,29 +52,54 @@ const KitchenDisplay = () => {
       setTimeTick(Date.now());
     }, 10000);
 
-    // Socket.io Real-time KOT syncing
-    const socketUrl = window.location.hostname === 'localhost' ? 'http://localhost:5000' : '/';
-    const socket = io(socketUrl);
-    
-    socket.on('NEW_KOT', (newKot) => {
-      fetchActiveKots();
-      playNotificationSound();
-    });
+    const isVercel = window.location.hostname.includes('vercel.app');
+    let socket: ReturnType<typeof io> | null = null;
 
-    socket.on('CANCELLED_KOT', () => {
-      fetchActiveKots();
-      playNotificationSound();
-    });
+    if (!isVercel) {
+      const socketUrl = window.location.hostname === 'localhost' ? 'http://localhost:5000' : '/';
+      socket = io(socketUrl);
+      
+      socket.on('NEW_KOT', () => {
+        fetchActiveKots();
+        playNotificationSound();
+      });
 
-    socket.on('KOT_STATUS_UPDATED', () => {
-      fetchActiveKots();
-    });
+      socket.on('KOT_CREATED', () => {
+        fetchActiveKots();
+        playNotificationSound();
+      });
+
+      socket.on('CANCELLED_KOT', () => {
+        fetchActiveKots();
+        playNotificationSound();
+      });
+
+      socket.on('KOT_STATUS_UPDATED', () => {
+        fetchActiveKots();
+      });
+    }
 
     return () => {
       clearInterval(tickInterval);
-      socket.disconnect();
+      if (socket) socket.disconnect();
+      if (audioRef.current && audioRef.current.state !== 'closed') {
+        audioRef.current.close().catch(() => {});
+        audioRef.current = null;
+      }
     };
   }, []);
+
+  const handleStatusChange = async (kotId: string, nextStatus: string) => {
+    setError('');
+    setUpdatingKotId(kotId);
+    try {
+      await updateKotStatus(kotId, nextStatus);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to update KOT status');
+    } finally {
+      setUpdatingKotId(null);
+    }
+  };
 
   const getKotAge = (createdAtStr: string) => {
     const diffMs = timeTick - new Date(createdAtStr).getTime();
@@ -101,11 +134,19 @@ const KitchenDisplay = () => {
         </button>
       </div>
 
+      {error && (
+        <div className="mb-6 bg-red-500/10 border border-red-500/30 text-red-300 px-4 py-3 rounded-xl text-sm font-bold flex items-center justify-between gap-3">
+          <span>{error}</span>
+          <button onClick={() => setError('')} className="text-xs uppercase tracking-wider hover:text-white">Dismiss</button>
+        </div>
+      )}
+
       {/* KOT Cards Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
         {activeKots.map(kot => {
           const ageMins = getKotAge(kot.createdAt);
           const isOverdue = ageMins >= 15;
+          const isUpdating = updatingKotId === kot.id;
 
           return (
             <div 
@@ -123,6 +164,13 @@ const KitchenDisplay = () => {
                     <span className="text-[10px] font-black uppercase bg-brand-primary/10 text-brand-primary border border-brand-primary/20 px-2 py-0.5 rounded-lg">
                       {kot.tableName ? `Table ${kot.tableName}` : kot.orderType}
                     </span>
+                    <span className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-lg border ${
+                      kot.status === 'PENDING' ? 'bg-slate-700/50 text-slate-300 border-slate-600' :
+                      kot.status === 'PREPARING' ? 'bg-amber-500/10 text-amber-400 border-amber-500/20' :
+                      'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                    }`}>
+                      {kot.status}
+                    </span>
                     {kot.waiterName && (
                       <span className="text-[9px] font-bold text-slate-400">
                         Waiter: {kot.waiterName}
@@ -139,7 +187,7 @@ const KitchenDisplay = () => {
 
               {/* Items List */}
               <div className="flex-1 p-4 overflow-y-auto custom-scrollbar custom-scrollbar-dark divide-y divide-slate-700/40">
-                {kot.items.map((item: any) => {
+                {(kot.items || []).map((item: any) => {
                   const isItemReady = item.status === 'READY' || item.status === 'SERVED';
                   const isItemPreparing = item.status === 'PREPARING';
 
@@ -194,6 +242,40 @@ const KitchenDisplay = () => {
                     </div>
                   );
                 })}
+              </div>
+
+              {/* Action Buttons */}
+              <div className="p-3 border-t border-slate-700/60 bg-slate-900/40 flex gap-2">
+                {kot.status === 'PENDING' && (
+                  <button
+                    type="button"
+                    disabled={isUpdating}
+                    onClick={() => handleStatusChange(kot.id, 'PREPARING')}
+                    className="flex-1 py-2.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-black text-xs uppercase tracking-wider rounded-xl flex items-center justify-center gap-1.5 transition-all active:scale-95"
+                  >
+                    <Play size={14} /> Start Preparing
+                  </button>
+                )}
+                {(kot.status === 'PENDING' || kot.status === 'PREPARING') && (
+                  <button
+                    type="button"
+                    disabled={isUpdating}
+                    onClick={() => handleStatusChange(kot.id, 'READY')}
+                    className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black text-xs uppercase tracking-wider rounded-xl flex items-center justify-center gap-1.5 transition-all active:scale-95"
+                  >
+                    <CheckCircle size={14} /> Mark Ready
+                  </button>
+                )}
+                {kot.status === 'READY' && (
+                  <button
+                    type="button"
+                    disabled={isUpdating}
+                    onClick={() => handleStatusChange(kot.id, 'SERVED')}
+                    className="flex-1 py-2.5 bg-brand-primary hover:bg-brand-secondary disabled:opacity-50 text-white font-black text-xs uppercase tracking-wider rounded-xl flex items-center justify-center gap-1.5 transition-all active:scale-95"
+                  >
+                    <CheckCheck size={14} /> Served
+                  </button>
+                )}
               </div>
             </div>
           );

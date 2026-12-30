@@ -6,9 +6,9 @@ const auth = require('../middleware/auth');
 // Simple in-memory lock (for production use Redis or DB-based lock)
 const locks = new Map();
 
-router.post('/lock/:productId', (req, res) => {
+router.post('/lock/:productId', auth(['ADMIN', 'MANAGER', 'CASHIER']), (req, res) => {
     const { productId } = req.params;
-    const { terminalId } = req.body;
+    const { terminalId } = req.body || {};
 
     const existingLock = locks.get(productId);
     if (existingLock && existingLock.terminalId !== terminalId && Date.now() - existingLock.timestamp < 30000) {
@@ -19,9 +19,9 @@ router.post('/lock/:productId', (req, res) => {
     res.json({ status: 'locked' });
 });
 
-router.post('/unlock/:productId', (req, res) => {
+router.post('/unlock/:productId', auth(['ADMIN', 'MANAGER', 'CASHIER']), (req, res) => {
     const { productId } = req.params;
-    const { terminalId } = req.body;
+    const { terminalId } = req.body || {};
 
     const existingLock = locks.get(productId);
     if (existingLock && existingLock.terminalId === terminalId) {
@@ -204,7 +204,10 @@ function normalizeUnit(u) {
 }
 
 function convertToStandardUnit(quantity, fromUnit, toUnit) {
-  const q = parseFloat(quantity) || 0;
+  const q = parseFloat(quantity);
+  if (!Number.isFinite(q)) {
+    throw Object.assign(new Error(`Invalid quantity "${quantity}" for unit conversion`), { status: 400 });
+  }
   const from = normalizeUnit(fromUnit);
   const to = normalizeUnit(toUnit);
   if (!from || !to || from === to) return q;
@@ -217,7 +220,10 @@ function convertToStandardUnit(quantity, fromUnit, toUnit) {
   if (from === 'ml' && to === 'ltr') return q / 1000;
   if (from === 'ltr' && to === 'ml') return q * 1000;
 
-  return q;
+  throw Object.assign(
+    new Error(`Incompatible unit conversion from "${fromUnit}" (${from}) to "${toUnit}" (${to})`),
+    { status: 400 }
+  );
 }
 
 // Get purchase history with search, supplier, status, and date filters
@@ -225,21 +231,30 @@ router.get('/purchases', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const { search, supplier, startDate, endDate, status } = req.query;
     const where = {};
+    const andConditions = [];
 
     if (search) {
-      where.OR = [
-        { invoiceNo: { contains: search, mode: 'insensitive' } },
-        { supplierName: { contains: search, mode: 'insensitive' } },
-        { supplierGstin: { contains: search, mode: 'insensitive' } },
-        { items: { some: { rawMaterialName: { contains: search, mode: 'insensitive' } } } }
-      ];
+      andConditions.push({
+        OR: [
+          { invoiceNo: { contains: search, mode: 'insensitive' } },
+          { supplierName: { contains: search, mode: 'insensitive' } },
+          { supplierGstin: { contains: search, mode: 'insensitive' } },
+          { items: { some: { rawMaterialName: { contains: search, mode: 'insensitive' } } } }
+        ]
+      });
     }
 
     if (supplier) {
-      where.OR = [
-        { supplierId: supplier },
-        { supplierName: { contains: supplier, mode: 'insensitive' } }
-      ];
+      andConditions.push({
+        OR: [
+          { supplierId: supplier },
+          { supplierName: { contains: supplier, mode: 'insensitive' } }
+        ]
+      });
+    }
+
+    if (andConditions.length > 0) {
+      where.AND = andConditions;
     }
 
     if (status && status !== 'ALL') {
@@ -332,10 +347,10 @@ router.get('/purchases/:id', auth(['ADMIN', 'MANAGER']), async (req, res) => {
 
 // Log multi-product raw material purchase (increments stock with unit conversions & stock movements)
 router.post('/purchases', auth(['ADMIN', 'MANAGER']), async (req, res) => {
-  const { 
-    invoiceNo, 
+  const {
+    invoiceNo,
     supplierId,
-    supplierName, 
+    supplierName,
     supplierGstin,
     date,
     subtotal,
@@ -351,8 +366,8 @@ router.post('/purchases', auth(['ADMIN', 'MANAGER']), async (req, res) => {
     attachmentName,
     attachmentType,
     notes,
-    items 
-  } = req.body;
+    items
+  } = req.body || {};
 
   if (!items || !Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: 'At least one purchase product is required' });
@@ -361,49 +376,28 @@ router.post('/purchases', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   // Validate item entries
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
-    const qty = parseFloat(item.quantity);
-    const price = parseFloat(item.price);
-    if (!item.rawMaterialId && !item.rawMaterialName?.trim()) {
+    const qty = parseFloat(item?.quantity);
+    const price = parseFloat(item?.price);
+    if (!item?.rawMaterialId && !item?.rawMaterialName?.trim()) {
       return res.status(400).json({ error: `Product at row #${i + 1} requires an ingredient name` });
     }
-    if (isNaN(qty) || qty <= 0) {
+    if (!Number.isFinite(qty) || qty <= 0) {
       return res.status(400).json({ error: `Valid positive quantity required for product #${i + 1}` });
     }
-    if (isNaN(price) || price < 0) {
+    if (!Number.isFinite(price) || price < 0) {
       return res.status(400).json({ error: `Valid rate per unit required for product #${i + 1}` });
     }
   }
 
+  const purchaseDate = date ? new Date(date) : new Date();
+  if (isNaN(purchaseDate.getTime())) {
+    return res.status(400).json({ error: 'Invalid purchase date' });
+  }
+
+  const parseOptionalNum = (val) => (val !== undefined && val !== null && val !== '' ? parseFloat(val) : null);
+
   try {
-    let finalInvoiceNo = (invoiceNo || '').trim();
-
-    // Check if the provided invoice number already exists
-    let invoiceExists = false;
-    if (finalInvoiceNo) {
-      const existing = await prisma.rawMaterialPurchase.findUnique({
-        where: { invoiceNo: finalInvoiceNo },
-        select: { id: true }
-      });
-      invoiceExists = !!existing;
-    }
-
-    // Auto-generate invoice number if missing or if a system PUR-xxxx invoice conflicted
-    if (!finalInvoiceNo || (invoiceExists && /^PUR-\d+$/i.test(finalInvoiceNo))) {
-      const [result] = await prisma.$queryRaw`
-        SELECT COALESCE(
-          MAX(NULLIF(SUBSTRING("invoiceNo" FROM '^PUR-([0-9]+)$'), '')::INTEGER),
-          1000
-        ) + 1 AS "nextNumber"
-        FROM "RawMaterialPurchase"
-      `;
-      finalInvoiceNo = `PUR-${Number(result.nextNumber)}`;
-    } else if (invoiceExists) {
-      return res.status(409).json({
-        error: `Invoice number "${finalInvoiceNo}" is already in use. Please enter a different invoice number.`
-      });
-    }
-
-    const purchaseDate = date ? new Date(date) : new Date();
+    const requestedInvoiceNo = (invoiceNo || '').trim();
 
     // Determine supplier linkage
     let resolvedSupplierId = supplierId || null;
@@ -412,10 +406,11 @@ router.post('/purchases', auth(['ADMIN', 'MANAGER']), async (req, res) => {
 
     if (resolvedSupplierId) {
       const s = await prisma.supplier.findUnique({ where: { id: resolvedSupplierId } });
-      if (s) {
-        resolvedSupplierName = s.name;
-        if (!resolvedSupplierGst && s.gstNo) resolvedSupplierGst = s.gstNo;
+      if (!s) {
+        return res.status(400).json({ error: `Supplier "${resolvedSupplierId}" not found` });
       }
+      resolvedSupplierName = s.name;
+      if (!resolvedSupplierGst && s.gstNo) resolvedSupplierGst = s.gstNo;
     } else if (resolvedSupplierName) {
       const existingSupplier = await prisma.supplier.findFirst({
         where: { name: { equals: resolvedSupplierName, mode: 'insensitive' } }
@@ -426,147 +421,225 @@ router.post('/purchases', auth(['ADMIN', 'MANAGER']), async (req, res) => {
       }
     }
 
-    const result = await prisma.$transaction(async (tx) => {
-      // 1. Process items and resolve ingredients
-      const processedItems = [];
-      const stockUpdates = [];
+    let result = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        result = await prisma.$transaction(async (tx) => {
+          // 0. Resolve / generate invoice number inside transaction
+          let finalInvoiceNo = requestedInvoiceNo;
+          let invoiceExists = false;
+          if (finalInvoiceNo) {
+            const existing = await tx.rawMaterialPurchase.findUnique({
+              where: { invoiceNo: finalInvoiceNo },
+              select: { id: true }
+            });
+            invoiceExists = !!existing;
+          }
 
-      for (const item of items) {
-        let rawMaterial = null;
+          if (!finalInvoiceNo || (invoiceExists && /^PUR-\d+$/i.test(finalInvoiceNo))) {
+            const [nextRow] = await tx.$queryRaw`
+              SELECT COALESCE(
+                MAX(NULLIF(SUBSTRING("invoiceNo" FROM '^PUR-([0-9]+)$'), '')::INTEGER),
+                1000
+              ) + 1 AS "nextNumber"
+              FROM "RawMaterialPurchase"
+            `;
+            finalInvoiceNo = `PUR-${Number(nextRow.nextNumber)}`;
+          } else if (invoiceExists) {
+            throw Object.assign(
+              new Error(`Invoice number "${finalInvoiceNo}" is already in use. Please enter a different invoice number.`),
+              { status: 409 }
+            );
+          }
 
-        if (item.rawMaterialId) {
-          rawMaterial = await tx.rawMaterial.findUnique({
-            where: { id: item.rawMaterialId }
-          });
-        }
+          // 1. Process items and resolve ingredients with running stock map for duplicate rawMaterialIds
+          const processedItems = [];
+          const stockUpdates = [];
+          const runningStockMap = new Map();
 
-        if (!rawMaterial && item.rawMaterialName?.trim()) {
-          rawMaterial = await tx.rawMaterial.findFirst({
-            where: { name: { equals: item.rawMaterialName.trim(), mode: 'insensitive' } }
-          });
-        }
+          for (const item of items) {
+            let rawMaterial = null;
 
-        // Create new ingredient if not found
-        if (!rawMaterial && item.rawMaterialName?.trim()) {
-          const standardUnit = normalizeUnit(item.unit || 'kg');
-          rawMaterial = await tx.rawMaterial.create({
-            data: {
-              name: item.rawMaterialName.trim(),
+            if (item.rawMaterialId) {
+              rawMaterial = await tx.rawMaterial.findUnique({
+                where: { id: item.rawMaterialId }
+              });
+            }
+
+            if (!rawMaterial && item.rawMaterialName?.trim()) {
+              rawMaterial = await tx.rawMaterial.findFirst({
+                where: { name: { equals: item.rawMaterialName.trim(), mode: 'insensitive' } }
+              });
+            }
+
+            // Create new ingredient if not found
+            if (!rawMaterial && item.rawMaterialName?.trim()) {
+              const standardUnit = normalizeUnit(item.unit || 'kg');
+              rawMaterial = await tx.rawMaterial.create({
+                data: {
+                  name: item.rawMaterialName.trim(),
+                  unit: standardUnit,
+                  stockQuantity: 0,
+                  lowStockThreshold: 0
+                }
+              });
+            }
+
+            if (!rawMaterial) {
+              throw Object.assign(
+                new Error(`Unable to resolve ingredient "${item.rawMaterialName || item.rawMaterialId}"`),
+                { status: 400 }
+              );
+            }
+
+            const purchaseUnit = normalizeUnit(item.unit || rawMaterial.unit);
+            const standardUnit = normalizeUnit(rawMaterial.unit);
+            const qty = parseFloat(item.quantity);
+            const price = parseFloat(item.price);
+            const standardQty = convertToStandardUnit(qty, purchaseUnit, standardUnit);
+
+            const parsedItemSubtotal = parseOptionalNum(item.subtotal);
+            const parsedItemTaxPercent = parseOptionalNum(item.taxPercent);
+            const parsedItemTaxAmount = parseOptionalNum(item.taxAmount);
+            const parsedItemTotal = parseOptionalNum(item.total);
+
+            const itemSubtotal = Number.isFinite(parsedItemSubtotal) ? parsedItemSubtotal : (qty * price);
+            const itemTaxPercent = Number.isFinite(parsedItemTaxPercent) ? parsedItemTaxPercent : 0;
+            const itemTaxAmount = Number.isFinite(parsedItemTaxAmount) ? parsedItemTaxAmount : (itemSubtotal * itemTaxPercent / 100);
+            const itemTotal = Number.isFinite(parsedItemTotal) ? parsedItemTotal : (itemSubtotal + itemTaxAmount);
+
+            const prevStock = runningStockMap.has(rawMaterial.id)
+              ? runningStockMap.get(rawMaterial.id)
+              : rawMaterial.stockQuantity;
+            const nextStock = prevStock + standardQty;
+            runningStockMap.set(rawMaterial.id, nextStock);
+
+            processedItems.push({
+              rawMaterialId: rawMaterial.id,
+              rawMaterialName: rawMaterial.name,
+              quantity: qty,
+              unit: purchaseUnit,
+              price: price,
+              subtotal: itemSubtotal,
+              taxPercent: itemTaxPercent,
+              taxAmount: itemTaxAmount,
+              total: itemTotal,
+              standardQuantity: standardQty
+            });
+
+            stockUpdates.push({
+              rawMaterialId: rawMaterial.id,
+              standardQty,
               unit: standardUnit,
-              stockQuantity: 0,
-              lowStockThreshold: 0
+              previousStock: prevStock,
+              newStock: nextStock,
+              notes: `Procured ${qty} ${purchaseUnit} @ ₹${price}/${purchaseUnit} (${standardQty} ${standardUnit})`
+            });
+          }
+
+          // Calculate totals preserving explicit 0 values via nullish checks
+          const calcSubtotal = processedItems.reduce((acc, it) => acc + it.subtotal, 0);
+          const calcTaxTotal = processedItems.reduce((acc, it) => acc + it.taxAmount, 0);
+          const parsedDiscount = parseOptionalNum(discount);
+          const finalDiscount = Number.isFinite(parsedDiscount) ? parsedDiscount : 0;
+          const parsedSubtotal = parseOptionalNum(subtotal);
+          const finalSubtotal = Number.isFinite(parsedSubtotal) ? parsedSubtotal : calcSubtotal;
+          const parsedTaxTotal = parseOptionalNum(taxTotal);
+          const finalTaxTotal = Number.isFinite(parsedTaxTotal) ? parsedTaxTotal : calcTaxTotal;
+          const parsedIgst = parseOptionalNum(igst);
+          const finalIgst = Number.isFinite(parsedIgst) ? parsedIgst : 0;
+          const parsedCgst = parseOptionalNum(cgst);
+          const parsedSgst = parseOptionalNum(sgst);
+          const finalCgst = Number.isFinite(parsedCgst) ? parsedCgst : (finalIgst > 0 ? 0 : finalTaxTotal / 2);
+          const finalSgst = Number.isFinite(parsedSgst) ? parsedSgst : (finalIgst > 0 ? 0 : finalTaxTotal / 2);
+          const parsedTotalAmount = parseOptionalNum(totalAmount);
+          const finalTotalAmount = Number.isFinite(parsedTotalAmount)
+            ? parsedTotalAmount
+            : (finalSubtotal + finalTaxTotal - finalDiscount);
+
+          // 2. Create Purchase Record
+          const purchase = await tx.rawMaterialPurchase.create({
+            data: {
+              invoiceNo: finalInvoiceNo,
+              supplierId: resolvedSupplierId,
+              supplierName: resolvedSupplierName || 'General',
+              supplierGstin: resolvedSupplierGst || null,
+              date: purchaseDate,
+              subtotal: finalSubtotal,
+              taxTotal: finalTaxTotal,
+              cgst: finalCgst,
+              sgst: finalSgst,
+              igst: finalIgst,
+              discount: finalDiscount,
+              totalAmount: finalTotalAmount,
+              paymentMode: paymentMode || 'CASH',
+              paymentStatus: paymentStatus || 'PAID',
+              status: 'COMPLETED',
+              attachmentUrl: attachmentUrl || null,
+              attachmentName: attachmentName || null,
+              attachmentType: attachmentType || null,
+              notes: notes || null,
+              items: {
+                create: processedItems
+              }
+            },
+            include: {
+              items: true
             }
           });
-        }
 
-        if (!rawMaterial) {
-          throw new Error(`Unable to resolve ingredient "${item.rawMaterialName || item.rawMaterialId}"`);
-        }
-
-        const purchaseUnit = normalizeUnit(item.unit || rawMaterial.unit);
-        const standardUnit = normalizeUnit(rawMaterial.unit);
-        const qty = parseFloat(item.quantity);
-        const price = parseFloat(item.price);
-        const standardQty = convertToStandardUnit(qty, purchaseUnit, standardUnit);
-
-        const itemSubtotal = parseFloat(item.subtotal) || (qty * price);
-        const itemTaxPercent = parseFloat(item.taxPercent) || 0;
-        const itemTaxAmount = parseFloat(item.taxAmount) || (itemSubtotal * itemTaxPercent / 100);
-        const itemTotal = parseFloat(item.total) || (itemSubtotal + itemTaxAmount);
-
-        const prevStock = rawMaterial.stockQuantity;
-        const nextStock = prevStock + standardQty;
-
-        processedItems.push({
-          rawMaterialId: rawMaterial.id,
-          rawMaterialName: rawMaterial.name,
-          quantity: qty,
-          unit: purchaseUnit,
-          price: price,
-          subtotal: itemSubtotal,
-          taxPercent: itemTaxPercent,
-          taxAmount: itemTaxAmount,
-          total: itemTotal,
-          standardQuantity: standardQty
-        });
-
-        stockUpdates.push({
-          rawMaterialId: rawMaterial.id,
-          standardQty,
-          previousStock: prevStock,
-          newStock: nextStock,
-          notes: `Procured ${qty} ${purchaseUnit} @ ₹${price}/${purchaseUnit} (${standardQty} ${standardUnit})`
-        });
-      }
-
-      // Calculate totals if not provided
-      const calcSubtotal = processedItems.reduce((acc, it) => acc + it.subtotal, 0);
-      const calcTaxTotal = processedItems.reduce((acc, it) => acc + it.taxAmount, 0);
-      const calcGrandTotal = calcSubtotal + calcTaxTotal - (parseFloat(discount) || 0);
-
-      // 2. Create Purchase Record
-      const purchase = await tx.rawMaterialPurchase.create({
-        data: {
-          invoiceNo: finalInvoiceNo,
-          supplierId: resolvedSupplierId,
-          supplierName: resolvedSupplierName || 'General',
-          supplierGstin: resolvedSupplierGst || null,
-          date: purchaseDate,
-          subtotal: parseFloat(subtotal) || calcSubtotal,
-          taxTotal: parseFloat(taxTotal) || calcTaxTotal,
-          cgst: parseFloat(cgst) || (calcTaxTotal / 2),
-          sgst: parseFloat(sgst) || (calcTaxTotal / 2),
-          igst: parseFloat(igst) || 0,
-          discount: parseFloat(discount) || 0,
-          totalAmount: parseFloat(totalAmount) || calcGrandTotal,
-          paymentMode: paymentMode || 'CASH',
-          paymentStatus: paymentStatus || 'PAID',
-          status: 'COMPLETED',
-          attachmentUrl: attachmentUrl || null,
-          attachmentName: attachmentName || null,
-          attachmentType: attachmentType || null,
-          notes: notes || null,
-          items: {
-            create: processedItems
+          // 3. Atomically update stock (aggregated per rawMaterialId) & log stock movements
+          const totalDeltaByMaterial = new Map();
+          for (const update of stockUpdates) {
+            totalDeltaByMaterial.set(
+              update.rawMaterialId,
+              (totalDeltaByMaterial.get(update.rawMaterialId) || 0) + update.standardQty
+            );
           }
-        },
-        include: {
-          items: true
+
+          const stockMovementRows = stockUpdates.map((update) => ({
+            rawMaterialId: update.rawMaterialId,
+            purchaseId: purchase.id,
+            type: 'PURCHASE',
+            quantity: update.standardQty,
+            unit: update.unit,
+            previousStock: update.previousStock,
+            newStock: update.newStock,
+            reference: finalInvoiceNo,
+            notes: update.notes,
+            date: purchaseDate
+          }));
+
+          await Promise.all([
+            ...Array.from(totalDeltaByMaterial.entries()).map(([rawMaterialId, delta]) =>
+              tx.$executeRaw`
+                UPDATE "RawMaterial"
+                SET "stockQuantity" = "stockQuantity" + ${delta}, "is_active" = true
+                WHERE id = ${rawMaterialId}
+              `
+            ),
+            stockMovementRows.length > 0
+              ? tx.stockMovement.createMany({ data: stockMovementRows })
+              : Promise.resolve()
+          ]);
+
+          return purchase;
+        }, { timeout: 20000 });
+        break;
+      } catch (err) {
+        const shouldRetry = err.code === 'P2002' && (!requestedInvoiceNo || /^PUR-\d+$/i.test(requestedInvoiceNo)) && attempt < 2;
+        if (shouldRetry) {
+          continue;
         }
-      });
-
-      // 3. Atomically update stock & log stock movements in parallel
-      const stockMovementRows = stockUpdates.map((update) => ({
-        rawMaterialId: update.rawMaterialId,
-        purchaseId: purchase.id,
-        type: 'PURCHASE',
-        quantity: update.standardQty,
-        unit: update.notes.split('(')[1]?.replace(')', '') || 'kg',
-        previousStock: update.previousStock,
-        newStock: update.newStock,
-        reference: finalInvoiceNo,
-        notes: update.notes,
-        date: purchaseDate
-      }));
-
-      await Promise.all([
-        ...stockUpdates.map((update) =>
-          tx.$executeRaw`
-            UPDATE "RawMaterial"
-            SET "stockQuantity" = "stockQuantity" + ${update.standardQty}, "is_active" = true
-            WHERE id = ${update.rawMaterialId}
-          `
-        ),
-        stockMovementRows.length > 0
-          ? tx.stockMovement.createMany({ data: stockMovementRows })
-          : Promise.resolve()
-      ]);
-
-      return purchase;
-    }, { timeout: 20000 });
+        throw err;
+      }
+    }
 
     res.json(result);
   } catch (error) {
+    if (error.status) {
+      return res.status(error.status).json({ error: error.message });
+    }
     if (error.code === 'P2002') {
       return res.status(409).json({ error: `Invoice number is already in use. Please refresh and try again.` });
     }
@@ -578,24 +651,24 @@ router.post('/purchases', auth(['ADMIN', 'MANAGER']), async (req, res) => {
 // Safe cancellation / reversal of purchase
 router.post('/purchases/:id/cancel', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   const { id } = req.params;
-  const { reason } = req.body;
+  const { reason } = req.body || {};
 
   try {
-    const purchase = await prisma.rawMaterialPurchase.findUnique({
-      where: { id },
-      include: { items: true }
-    });
-
-    if (!purchase) {
-      return res.status(404).json({ error: 'Purchase record not found' });
-    }
-
-    if (purchase.status === 'CANCELLED') {
-      return res.status(400).json({ error: 'Purchase is already cancelled' });
-    }
-
     const cancelledPurchase = await prisma.$transaction(async (tx) => {
-      // 1. Mark status cancelled
+      const purchase = await tx.rawMaterialPurchase.findUnique({
+        where: { id },
+        include: { items: true }
+      });
+
+      if (!purchase) {
+        throw Object.assign(new Error('Purchase record not found'), { status: 404 });
+      }
+
+      if (purchase.status === 'CANCELLED') {
+        throw Object.assign(new Error('Purchase is already cancelled'), { status: 400 });
+      }
+
+      // 1. Mark status cancelled atomically
       const updated = await tx.rawMaterialPurchase.update({
         where: { id },
         data: {
@@ -606,7 +679,7 @@ router.post('/purchases/:id/cancel', auth(['ADMIN', 'MANAGER']), async (req, res
 
       // 2. Safely decrement stock and record reversal movements
       for (const item of purchase.items) {
-        const qtyToRevert = item.standardQuantity || item.quantity;
+        const qtyToRevert = item.standardQuantity ?? item.quantity;
         const raw = await tx.rawMaterial.findUnique({ where: { id: item.rawMaterialId } });
         if (raw) {
           const prev = raw.stockQuantity;
@@ -638,7 +711,7 @@ router.post('/purchases/:id/cancel', auth(['ADMIN', 'MANAGER']), async (req, res
 
     res.json(cancelledPurchase);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    res.status(error.status || 500).json({ error: error.message });
   }
 });
 
@@ -646,19 +719,19 @@ router.post('/purchases/:id/cancel', auth(['ADMIN', 'MANAGER']), async (req, res
 router.delete('/purchases/:id', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   const { id } = req.params;
   try {
-    const purchase = await prisma.rawMaterialPurchase.findUnique({
-      where: { id },
-      include: { items: true }
-    });
+    const deletedInvoiceNo = await prisma.$transaction(async (tx) => {
+      const purchase = await tx.rawMaterialPurchase.findUnique({
+        where: { id },
+        include: { items: true }
+      });
 
-    if (!purchase) {
-      return res.status(404).json({ error: 'Purchase record not found' });
-    }
+      if (!purchase) {
+        throw Object.assign(new Error('Purchase record not found'), { status: 404 });
+      }
 
-    await prisma.$transaction(async (tx) => {
       if (purchase.status !== 'CANCELLED') {
         for (const item of purchase.items) {
-          const qtyToRevert = item.standardQuantity || item.quantity || 0;
+          const qtyToRevert = item.standardQuantity ?? item.quantity ?? 0;
           if (qtyToRevert > 0) {
             await tx.$executeRaw`
               UPDATE "RawMaterial"
@@ -671,11 +744,12 @@ router.delete('/purchases/:id', auth(['ADMIN', 'MANAGER']), async (req, res) => 
 
       await tx.stockMovement.deleteMany({ where: { purchaseId: id } });
       await tx.rawMaterialPurchase.delete({ where: { id } });
+      return purchase.invoiceNo;
     }, { timeout: 20000 });
 
-    res.json({ message: `Purchase ${purchase.invoiceNo} deleted successfully.` });
+    res.json({ message: `Purchase ${deletedInvoiceNo} deleted successfully.` });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    res.status(error.status || 500).json({ error: error.message });
   }
 });
 
@@ -697,27 +771,57 @@ router.get('/wastage', auth(['ADMIN', 'MANAGER']), async (req, res) => {
 
 // Log wastage (decrements stock)
 router.post('/wastage', auth(['ADMIN', 'MANAGER']), async (req, res) => {
-  const { rawMaterialId, rawMaterialName, quantity, reason } = req.body;
+  const { rawMaterialId, rawMaterialName, quantity, reason } = req.body || {};
+  const qty = Number(quantity);
 
-  if (!rawMaterialId || !quantity || quantity <= 0) {
-    return res.status(400).json({ error: 'Raw material and valid quantity are required' });
+  if (!rawMaterialId || !Number.isFinite(qty) || qty <= 0) {
+    return res.status(400).json({ error: 'Raw material and valid positive quantity are required' });
   }
 
   try {
     const result = await prisma.$transaction(async (tx) => {
+      const raw = await tx.rawMaterial.findUnique({ where: { id: rawMaterialId } });
+      if (!raw) {
+        throw Object.assign(new Error('Raw material not found'), { status: 404 });
+      }
+      if (raw.stockQuantity < qty) {
+        throw Object.assign(
+          new Error(`Insufficient stock for "${raw.name}": available ${raw.stockQuantity} ${raw.unit}, wastage ${qty} ${raw.unit}`),
+          { status: 400 }
+        );
+      }
+
+      const resolvedName = (rawMaterialName && String(rawMaterialName).trim()) || raw.name;
+      const prevStock = raw.stockQuantity;
+      const nextStock = prevStock - qty;
+
       const log = await tx.wastageEntry.create({
         data: {
           rawMaterialId,
-          rawMaterialName,
-          quantity: parseFloat(quantity),
-          reason
+          rawMaterialName: resolvedName,
+          quantity: qty,
+          reason: reason || null
         }
       });
 
       await tx.rawMaterial.update({
         where: { id: rawMaterialId },
         data: {
-          stockQuantity: { decrement: parseFloat(quantity) }
+          stockQuantity: { decrement: qty }
+        }
+      });
+
+      await tx.stockMovement.create({
+        data: {
+          rawMaterialId,
+          type: 'WASTAGE',
+          quantity: -qty,
+          unit: raw.unit,
+          previousStock: prevStock,
+          newStock: nextStock,
+          reference: log.id,
+          notes: reason || 'Raw material wastage',
+          date: log.date
         }
       });
 
@@ -726,7 +830,7 @@ router.post('/wastage', auth(['ADMIN', 'MANAGER']), async (req, res) => {
 
     res.json(result);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    res.status(error.status || 500).json({ error: error.message });
   }
 });
 
@@ -771,11 +875,20 @@ router.get('/recipe-matrix/eligible-products', auth(['ADMIN', 'MANAGER', 'CASHIE
 
 // Save / Update recipe matrix for a finished product
 router.post('/recipe-matrix', auth(['ADMIN', 'MANAGER']), async (req, res) => {
-  const { finishedProductId, items } = req.body;
+  const { finishedProductId, items } = req.body || {};
   // items: Array of { rawMaterialId, quantityRequired, unit }
 
   if (!finishedProductId) {
     return res.status(400).json({ error: 'Finished product ID is required' });
+  }
+
+  const validItems = (Array.isArray(items) ? items : []).filter(i => i?.rawMaterialId && parseFloat(i.quantityRequired) > 0);
+  const seenIds = new Set();
+  for (const i of validItems) {
+    if (seenIds.has(i.rawMaterialId)) {
+      return res.status(409).json({ error: 'Duplicate raw material entry in recipe matrix for this product' });
+    }
+    seenIds.add(i.rawMaterialId);
   }
 
   try {
@@ -786,7 +899,6 @@ router.post('/recipe-matrix', auth(['ADMIN', 'MANAGER']), async (req, res) => {
       });
 
       // 2. Create new recipe matrix entries if valid items provided
-      const validItems = (items || []).filter(i => i.rawMaterialId && parseFloat(i.quantityRequired) > 0);
       if (validItems.length > 0) {
         await tx.recipeMatrix.createMany({
           data: validItems.map(i => ({
@@ -817,6 +929,9 @@ router.post('/recipe-matrix', auth(['ADMIN', 'MANAGER']), async (req, res) => {
 
     res.json(result);
   } catch (error) {
+    if (error.code === 'P2002') {
+      return res.status(409).json({ error: 'Duplicate raw material entry in recipe matrix for this product' });
+    }
     res.status(500).json({ error: error.message });
   }
 });
@@ -889,142 +1004,154 @@ router.get('/production-history', auth(['ADMIN', 'MANAGER']), async (req, res) =
 
 // Produce Finished Product (Consumes raw materials, increases product stock)
 router.post('/produce', auth(['ADMIN', 'MANAGER', 'CASHIER']), async (req, res) => {
-  const { finishedProductId, quantity, customItems } = req.body;
-  const qtyToProduce = parseFloat(quantity);
+  const { finishedProductId, quantity, customItems } = req.body || {};
+  const qtyToProduce = Number(quantity);
 
-  if (!finishedProductId || isNaN(qtyToProduce) || qtyToProduce <= 0) {
+  if (!finishedProductId || !Number.isFinite(qtyToProduce) || qtyToProduce <= 0) {
     return res.status(400).json({ error: 'Valid finished product and production quantity (>0) are required' });
   }
 
   try {
-    let recipeEntries = [];
+    // Execute Production Transaction (recipe lookup, unit conversion, aggregation, stock check, deduction all inside tx)
+    const result = await prisma.$transaction(async (tx) => {
+      const finishedProduct = await tx.product.findUnique({ where: { id: finishedProductId } });
+      if (!finishedProduct) {
+        throw Object.assign(new Error('Finished product not found'), { status: 404 });
+      }
 
-    // 1. If customItems provided (Custom / On-the-fly Production), use custom ingredient entries
-    if (Array.isArray(customItems) && customItems.length > 0) {
-      const customRawIds = customItems.map(c => c.rawMaterialId).filter(Boolean);
-      const customRaws = await prisma.rawMaterial.findMany({ where: { id: { in: customRawIds } } });
-      const customRawsMap = {};
-      customRaws.forEach(rm => { customRawsMap[rm.id] = rm; });
+      let recipeEntries = [];
 
-      recipeEntries = customItems.map(c => {
-        const rm = customRawsMap[c.rawMaterialId];
-        const totalConsumed = c.quantityConsumed !== undefined ? parseFloat(c.quantityConsumed) : (parseFloat(c.quantityRequired || 0) * qtyToProduce);
-        const reqPerUnit = qtyToProduce > 0 ? (totalConsumed / qtyToProduce) : 0;
-        return {
-          rawMaterialId: c.rawMaterialId,
-          rawMaterial: rm,
-          quantityRequired: reqPerUnit,
-          unit: c.unit || rm?.unit || 'kg'
-        };
-      }).filter(r => r.rawMaterial && r.quantityRequired > 0);
-    } else {
-      // Fallback 1a: Fetch recipe from RecipeMatrix
-      recipeEntries = await prisma.recipeMatrix.findMany({
-        where: { finishedProductId },
-        include: { rawMaterial: true }
-      });
+      // 1. If customItems provided (Custom / On-the-fly Production), use custom ingredient entries
+      if (Array.isArray(customItems) && customItems.length > 0) {
+        const customRawIds = [...new Set(customItems.map(c => c.rawMaterialId).filter(Boolean))];
+        const customRaws = await tx.rawMaterial.findMany({ where: { id: { in: customRawIds } } });
+        const customRawsMap = new Map(customRaws.map(rm => [rm.id, rm]));
 
-      // Fallback 1b: Check Product.recipe JSON if RecipeMatrix has no entries yet
-      if (recipeEntries.length === 0) {
-        const product = await prisma.product.findUnique({ where: { id: finishedProductId } });
-        if (product && Array.isArray(product.recipe) && product.recipe.length > 0) {
-          const rawIds = product.recipe.map(r => r.rawMaterialId);
-          const rawMaterialsMap = {};
-          const raws = await prisma.rawMaterial.findMany({ where: { id: { in: rawIds } } });
-          raws.forEach(rm => { rawMaterialsMap[rm.id] = rm; });
+        recipeEntries = customItems.map(c => {
+          const rm = customRawsMap.get(c.rawMaterialId);
+          const totalConsumed = c.quantityConsumed !== undefined
+            ? Number(c.quantityConsumed)
+            : (Number(c.quantityRequired || 0) * qtyToProduce);
+          const reqPerUnit = qtyToProduce > 0 ? (totalConsumed / qtyToProduce) : 0;
+          return {
+            rawMaterialId: c.rawMaterialId,
+            rawMaterial: rm,
+            quantityRequired: reqPerUnit,
+            unit: c.unit || rm?.unit || 'kg'
+          };
+        }).filter(r => r.rawMaterial && Number.isFinite(r.quantityRequired) && r.quantityRequired > 0);
+      } else {
+        // Fallback 1a: Fetch recipe from RecipeMatrix
+        recipeEntries = await tx.recipeMatrix.findMany({
+          where: { finishedProductId },
+          include: { rawMaterial: true }
+        });
 
-          recipeEntries = product.recipe.map(r => ({
+        // Fallback 1b: Check Product.recipe JSON if RecipeMatrix has no entries yet
+        if (recipeEntries.length === 0 && Array.isArray(finishedProduct.recipe) && finishedProduct.recipe.length > 0) {
+          const rawIds = [...new Set(finishedProduct.recipe.map(r => r.rawMaterialId).filter(Boolean))];
+          const raws = await tx.rawMaterial.findMany({ where: { id: { in: rawIds } } });
+          const rawMaterialsMap = new Map(raws.map(rm => [rm.id, rm]));
+
+          recipeEntries = finishedProduct.recipe.map(r => ({
             rawMaterialId: r.rawMaterialId,
-            rawMaterial: rawMaterialsMap[r.rawMaterialId],
-            quantityRequired: parseFloat(r.quantity),
-            unit: r.unit || rawMaterialsMap[r.rawMaterialId]?.unit || 'kg'
-          })).filter(r => r.rawMaterial);
+            rawMaterial: rawMaterialsMap.get(r.rawMaterialId),
+            quantityRequired: Number(r.quantity),
+            unit: r.unit || rawMaterialsMap.get(r.rawMaterialId)?.unit || 'kg'
+          })).filter(r => r.rawMaterial && Number.isFinite(r.quantityRequired) && r.quantityRequired > 0);
         }
       }
-    }
 
-    if (recipeEntries.length === 0) {
-      return res.status(400).json({ error: 'Finished products cannot be produced without valid ingredients/recipes' });
-    }
-
-    // 2. Validate stock availability for all raw material ingredients
-    const rawIds = recipeEntries.map(r => r.rawMaterialId);
-    const rawMaterials = await prisma.rawMaterial.findMany({
-      where: { id: { in: rawIds } }
-    });
-
-    const stockMap = {};
-    rawMaterials.forEach(rm => { stockMap[rm.id] = rm; });
-
-    const insufficient = [];
-    const consumptionPlan = [];
-
-    for (const entry of recipeEntries) {
-      const rm = stockMap[entry.rawMaterialId];
-      const required = entry.quantityRequired * qtyToProduce;
-      const available = rm ? rm.stockQuantity : 0;
-
-      if (!rm || available < required) {
-        insufficient.push({
-          ingredient: rm ? rm.name : 'Unknown Ingredient',
-          available: available,
-          required: required,
-          unit: entry.unit || rm?.unit || 'kg'
-        });
+      if (recipeEntries.length === 0) {
+        throw Object.assign(
+          new Error('Finished products cannot be produced without valid ingredients/recipes'),
+          { status: 400 }
+        );
       }
 
-      consumptionPlan.push({
-        rawMaterialId: entry.rawMaterialId,
-        rawMaterialName: rm ? rm.name : 'Ingredient',
-        quantityConsumed: required
-      });
-    }
+      // 2. Convert recipe units to each RawMaterial's standard unit & aggregate duplicates
+      const aggregatedPlan = new Map();
+      for (const entry of recipeEntries) {
+        const rm = entry.rawMaterial;
+        const entryUnit = entry.unit || rm.unit;
+        const standardUnit = normalizeUnit(rm.unit);
+        const rawRequiredInEntryUnit = entry.quantityRequired * qtyToProduce;
+        const convertedRequired = convertToStandardUnit(rawRequiredInEntryUnit, entryUnit, standardUnit);
 
-    if (insufficient.length > 0) {
-      return res.status(400).json({
-        error: 'Insufficient stock for production',
-        insufficient
-      });
-    }
+        if (aggregatedPlan.has(rm.id)) {
+          aggregatedPlan.get(rm.id).quantityConsumed += convertedRequired;
+        } else {
+          aggregatedPlan.set(rm.id, {
+            rawMaterialId: rm.id,
+            rawMaterialName: rm.name,
+            unit: rm.unit,
+            available: rm.stockQuantity,
+            quantityConsumed: convertedRequired
+          });
+        }
+      }
 
-    // 3. Execute Production Transaction
-    const result = await prisma.$transaction(async (tx) => {
-      // a. Deduct raw materials stock
+      // 3. Validate stock availability INSIDE transaction
+      const insufficient = [];
+      for (const plan of aggregatedPlan.values()) {
+        if (plan.available < plan.quantityConsumed) {
+          insufficient.push({
+            ingredient: plan.rawMaterialName,
+            available: plan.available,
+            required: plan.quantityConsumed,
+            unit: plan.unit
+          });
+        }
+      }
+
+      if (insufficient.length > 0) {
+        throw Object.assign(new Error('Insufficient stock for production'), { status: 400, insufficient });
+      }
+
+      const consumptionPlan = Array.from(aggregatedPlan.values());
+      const batchNo = `BATCH-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+
+      // 4. Deduct raw materials stock and log in StockMovement
       for (const item of consumptionPlan) {
+        const prevStock = item.available;
+        const nextStock = prevStock - item.quantityConsumed;
+
         await tx.rawMaterial.update({
           where: { id: item.rawMaterialId },
           data: { stockQuantity: { decrement: item.quantityConsumed } }
         });
 
-        // Audit log for raw material deduction
-        await tx.inventoryLog.create({
+        await tx.stockMovement.create({
           data: {
-            productId: finishedProductId,
-            type: 'PRODUCTION_CONSUMPTION',
+            rawMaterialId: item.rawMaterialId,
+            type: 'PRODUCTION',
             quantity: -item.quantityConsumed,
-            reason: `Consumed in production batch for product ID ${finishedProductId}`
+            unit: item.unit,
+            previousStock: prevStock,
+            newStock: nextStock,
+            reference: batchNo,
+            notes: `Consumed in production batch ${batchNo} for ${finishedProduct.name}`,
+            date: new Date()
           }
         });
       }
 
-      // b. Increase finished product stock
+      // 5. Increase finished product stock and log in InventoryLog
       const updatedProduct = await tx.product.update({
         where: { id: finishedProductId },
         data: { stockQuantity: { increment: qtyToProduce } }
       });
 
-      // Audit log for finished product increase
       await tx.inventoryLog.create({
         data: {
           productId: finishedProductId,
           type: 'PRODUCTION_OUTPUT',
           quantity: qtyToProduce,
-          reason: `Produced ${qtyToProduce} pcs via Finished Products Production`
+          reason: `Produced ${qtyToProduce} ${finishedProduct.unit || 'pcs'} in batch ${batchNo}`
         }
       });
 
-      // c. Create Production Batch record
-      const batchNo = `BATCH-${Date.now().toString().slice(-6)}`;
+      // 6. Create Production Batch record
       const batch = await tx.productionBatch.create({
         data: {
           batchNo,
@@ -1045,16 +1172,21 @@ router.post('/produce', auth(['ADMIN', 'MANAGER', 'CASHIER']), async (req, res) 
       });
 
       return { batch, updatedProduct };
-    });
+    }, { timeout: 20000 });
 
     res.json({
       message: 'Production completed successfully',
       batch: result.batch,
       updatedProduct: result.updatedProduct
     });
-
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    if (error.insufficient) {
+      return res.status(error.status || 400).json({
+        error: error.message,
+        insufficient: error.insufficient
+      });
+    }
+    res.status(error.status || 500).json({ error: error.message });
   }
 });
 

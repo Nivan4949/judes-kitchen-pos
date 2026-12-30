@@ -180,10 +180,8 @@ async function autoSeedDatabase() {
   }
 }
 
-if (process.env.SKIP_AUTO_SEED !== 'true') {
-  if (process.env.AUTO_SEED === 'true') {
+if (process.env.SKIP_AUTO_SEED !== 'true' && process.env.AUTO_SEED === 'true') {
   autoSeedDatabase();
-}
 }
 
 // Middleware
@@ -222,6 +220,21 @@ app.use('/api/kots', require('./api/kotRoutes'));
 app.use('/api/shifts', require('./api/shiftRoutes'));
 app.use('/api/restaurant-settings', require('./api/settingsRoutes'));
 app.use('/api/backup', require('./api/backupRoutes'));
+
+// JSON Error Handling Middleware (Express 5)
+app.use((err, req, res, next) => {
+  if (res.headersSent) {
+    return next(err);
+  }
+  if (err && ((err instanceof SyntaxError && err.status === 400 && 'body' in err) || err.type === 'entity.parse.failed')) {
+    return res.status(400).json({ message: 'Invalid JSON payload' });
+  }
+  const status = (err && (err.statusCode || err.status)) || 500;
+  console.error('Unhandled API Error:', err);
+  return res.status(status).json({
+    message: status >= 500 ? 'Internal server error' : (err.message || 'Request error')
+  });
+});
 
 // Socket.io & Local Cron initialization (Conditional for Local Dev)
 let io;

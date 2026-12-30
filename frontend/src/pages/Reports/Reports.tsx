@@ -122,7 +122,7 @@ const Reports = () => {
     
     // Adjust URL for parameterized routes
     if (activeReport === 'party-statement') url = `/reports/party-statement/${selectedEntityId}`;
-    if (activeReport === 'supplier-ledger') url = `/reports/supplier-ledger?supplierName=${selectedEntityId}`;
+    if (activeReport === 'supplier-ledger') url = `/reports/supplier-ledger?supplierName=${encodeURIComponent(selectedEntityId)}`;
     if (activeReport === 'suppliers') url = `/reports/suppliers`;
     if (activeReport === 'stock-detail') url = `/reports/stock-detail/${selectedEntityId}`;
 
@@ -553,8 +553,8 @@ const Reports = () => {
                 headers = ['Date', 'Category', 'Amount', 'Description'];
                 data = reportData.details.map((item: any) => [
                   new Date(item.date).toLocaleDateString(),
-                  item.category,
-                  `Rs.${item.amount.toFixed(2)}`,
+                  item.type || item.category || '-',
+                  `Rs.${(item.amount ?? 0).toFixed(2)}`,
                   item.description || '-'
                 ]);
                 footers = [['Total Expenses', '', `Rs.${(reportData.total || 0).toFixed(2)}`, '']];
@@ -998,8 +998,8 @@ const Reports = () => {
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-sans">
                   {Object.entries(reportData).map(([mode, amount]: any) => {
-                    const total = Object.values(reportData).reduce((s: any, a: any) => s + a, 0);
-                    const share = (amount / total) * 100;
+                    const total = Object.values(reportData).reduce((s: any, a: any) => s + a, 0) as number;
+                    const share = total > 0 ? (amount / total) * 100 : 0;
                     return (
                       <tr key={mode} className="hover:bg-brand-50/30 transition-colors group">
                         <td className="p-6">
@@ -1228,41 +1228,53 @@ const Reports = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm font-medium">
-                  {reportData.transactions?.map((t: any, i: number) => (
+                  {reportData.transactions?.map((t: any, i: number) => {
+                    const detailsText = String(t.details || '');
+                    const colonIdx = detailsText.indexOf(': ');
+                    const detailPrefix = colonIdx > -1 ? detailsText.slice(0, colonIdx) : '';
+                    const detailRest = colonIdx > -1 ? detailsText.slice(colonIdx + 2) : detailsText;
+                    const isPositiveBadge = t.type === 'SALE' || t.type === 'SALE_PAYMENT';
+                    const isBillClickable = Boolean(t.id && (t.type === 'SALE' || t.type === 'PURCHASE'));
+
+                    return (
                     <tr key={i} className="hover:bg-slate-50">
                       <td className="p-4 text-slate-600 font-bold">{new Date(t.date).toLocaleDateString()}</td>
                       <td className="p-4 text-slate-500 text-center">{new Date(t.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</td>
                       <td className="p-4 text-center">
-                        <span className={`px-2 py-1 rounded-md text-[10px] uppercase font-black ${t.type === 'SALE' ? 'bg-green-100 text-green-600' : 'bg-red-100 text-red-600'}`}>
+                        <span className={`px-2 py-1 rounded-md text-[10px] uppercase font-black ${isPositiveBadge ? 'bg-green-100 text-green-600' : 'bg-red-100 text-red-600'}`}>
                           {t.type}
                         </span>
                       </td>
                       <td className="p-4 text-slate-800">
-                        {t.customerId ? (
+                        {detailPrefix && (
+                          t.customerId ? (
+                            <button 
+                              onClick={() => setSelectedPartyId(t.customerId)}
+                              className="text-brand-600 hover:text-brand-800 font-black hover:underline text-left mr-1.5"
+                            >
+                              {detailPrefix}:
+                            </button>
+                          ) : (
+                            <span className="mr-1.5">{detailPrefix}:</span>
+                          )
+                        )}
+                        {isBillClickable ? (
                           <button 
-                            onClick={() => setSelectedPartyId(t.customerId)}
-                            className="text-brand-600 hover:text-brand-800 font-black hover:underline text-left mr-2"
+                            onClick={() => setSelectedBill({ id: t.id, type: t.type })}
+                            className="text-brand-600 hover:text-brand-800 font-bold hover:underline"
                           >
-                            {t.details.split(': ')[0]}:
+                            {detailRest}
                           </button>
                         ) : (
-                          <span>{t.details.split(': ')[0]}: </span>
+                          <span className="text-slate-600">{detailRest}</span>
                         )}
-                        <button 
-                          onClick={() => {
-                            const type = (t.type === 'SALE' || t.type === 'TRANSFER') ? 'SALE' : 'PURCHASE';
-                            if (t.id) setSelectedBill({ id: t.id, type });
-                          }}
-                          className={`${t.id ? 'text-brand-600 hover:text-brand-800 font-bold hover:underline' : 'text-slate-600'}`}
-                        >
-                          {t.details}
-                        </button>
                       </td>
                       <td className={`p-4 text-right font-black ${t.amount >= 0 ? 'text-green-600' : 'text-red-600'}`}>
                         {t.amount > 0 ? '+' : ''}₹{Math.abs(t.amount).toFixed(2)}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1522,7 +1534,7 @@ const Reports = () => {
                     </td>
                     <td className="p-4 text-right font-bold text-slate-700">₹{s.totalPurchases.toFixed(2)}</td>
                     <td className="p-4 text-right font-black text-red-600">₹{s.totalBalance.toFixed(2)}</td>
-                    <td className="p-4 text-center text-slate-500">{new Date(s.lastPurchase).toLocaleDateString()}</td>
+                    <td className="p-4 text-center text-slate-500">{s.lastPurchase ? new Date(s.lastPurchase).toLocaleDateString() : 'N/A'}</td>
                   </tr>
                 ))}
                 {reportData.length === 0 && <tr><td colSpan={4} className="p-8 text-center text-slate-400">No suppliers found.</td></tr>}
@@ -2155,8 +2167,8 @@ const Reports = () => {
                          <p className="text-xs text-slate-500">{item.quantity} {item.product?.unit || 'Nos'} x ₹{item.price}</p>
                        </div>
                        <div className="text-right">
-                         <p className="text-slate-900">₹{item.total.toFixed(2)}</p>
-                         {item.taxAmount > 0 && <p className="text-[10px] text-emerald-500">Tax: ₹{item.taxAmount?.toFixed(2)}</p>}
+                         <p className="text-slate-900">₹{Number(item.total ?? 0).toFixed(2)}</p>
+                         {item.taxAmount > 0 && <p className="text-[10px] text-emerald-500">Tax: ₹{Number(item.taxAmount ?? 0).toFixed(2)}</p>}
                        </div>
                      </div>
                    ))}
@@ -2166,15 +2178,15 @@ const Reports = () => {
                <div className="space-y-2 pt-2 border-t-2 border-dashed border-slate-100">
                  <div className="flex justify-between text-xs text-slate-500 font-bold">
                    <span>Subtotal</span>
-                   <span>₹{selectedReturn.subtotal.toFixed(2)}</span>
+                   <span>₹{Number(selectedReturn.subtotal ?? 0).toFixed(2)}</span>
                  </div>
                  <div className="flex justify-between text-xs text-slate-500 font-bold">
                    <span>Tax Amount</span>
-                   <span>₹{selectedReturn.taxTotal.toFixed(2)}</span>
+                   <span>₹{Number(selectedReturn.taxTotal ?? 0).toFixed(2)}</span>
                  </div>
                   <div className="flex justify-between py-3 mt-2 border-t font-black">
                     <span className="text-lg text-slate-800">Total {activeReport === 'debit-notes' ? 'Return' : 'Refund'}</span>
-                    <span className={`text-2xl ${activeReport === 'debit-notes' ? 'text-brand-600' : 'text-red-600'}`}>₹{selectedReturn.totalAmount.toFixed(2)}</span>
+                    <span className={`text-2xl ${activeReport === 'debit-notes' ? 'text-brand-600' : 'text-red-600'}`}>₹{Number(selectedReturn.totalAmount ?? 0).toFixed(2)}</span>
                   </div>
                </div>
             </div>

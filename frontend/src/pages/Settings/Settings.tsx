@@ -35,7 +35,11 @@ const Settings = () => {
     // Permission Modules Definition
     const ACCESS_MODULES = [
         { key: 'POS', label: 'POS Billing' },
+        { key: 'TABLES', label: 'Table Floor' },
         { key: 'KITCHEN', label: 'Kitchen KDS / KOT' },
+        { key: 'SHIFT', label: 'Shift Drawer' },
+        { key: 'RECIPES', label: 'Recipe Matrix' },
+        { key: 'DASHBOARD', label: 'Cloud Dashboard' },
         { key: 'INVENTORY', label: 'Inventory' },
         { key: 'PROCUREMENT', label: 'Stock-In' },
         { key: 'AP', label: 'Accounts Payable' },
@@ -45,6 +49,7 @@ const Settings = () => {
         { key: 'CUSTOMERS', label: 'Customers' },
         { key: 'REPORTS', label: 'Reports' },
         { key: 'EXPENSES', label: 'Expenses' },
+        { key: 'DEVICES', label: 'Staff Activity' },
         { key: 'SETTINGS', label: 'Settings' },
     ];
 
@@ -179,6 +184,9 @@ const Settings = () => {
             alert('User password reset successfully!');
             setResetPassword('');
             setSelectedUserId('');
+            setEditUserName('');
+            setEditUserRole('');
+            setEditPermissions({});
         } catch (error: any) {
             alert(error.response?.data?.message || 'Error resetting password');
         } finally {
@@ -671,7 +679,12 @@ const Settings = () => {
                                                     </div>
                                                 </div>
                                                 <button 
-                                                    onClick={() => setSelectedUserId('')}
+                                                    onClick={() => {
+                                                        setSelectedUserId('');
+                                                        setEditUserName('');
+                                                        setEditUserRole('');
+                                                        setEditPermissions({});
+                                                    }}
                                                     className="p-2 text-slate-500 hover:text-white transition-colors"
                                                 >
                                                     <CloseIcon size={20} />
@@ -782,7 +795,7 @@ const Settings = () => {
                                     <div className="p-3 bg-emerald-50 text-emerald-600 rounded-2xl">
                                         <Tag size={24} />
                                     </div>
-                                    <h2 className="text-2xl font-black text-slate-800">Manager</h2>
+                                    <h2 className="text-2xl font-black text-slate-800">Categories Manager</h2>
                                 </div>
                                 
                                 <div className="flex bg-slate-100 p-1 rounded-xl">
@@ -835,7 +848,14 @@ const Settings = () => {
                                                             value={editingCategory.name}
                                                             onChange={(e) => setEditingCategory({...editingCategory, name: e.target.value})}
                                                             onBlur={categoryManagerType === 'PRODUCT' ? handleUpdateCategory : handleUpdateExpenseCategory}
-                                                            onKeyDown={(e) => e.key === 'Enter' && (categoryManagerType === 'PRODUCT' ? handleUpdateCategory(e) : handleUpdateExpenseCategory(e))}
+                                                            onKeyDown={(e) => {
+                                                                if (e.key === 'Enter') {
+                                                                    e.preventDefault();
+                                                                    e.currentTarget.blur();
+                                                                } else if (e.key === 'Escape') {
+                                                                    setEditingCategory(null);
+                                                                }
+                                                            }}
                                                         />
                                                     ) : (
                                                         <span className="font-bold text-slate-700">{cat.name}</span>

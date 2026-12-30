@@ -1,9 +1,10 @@
 const express = require('express');
 const router = express.Router();
 const prisma = require('../config/prisma');
+const auth = require('../middleware/auth');
 
 // Get all expense categories
-router.get('/', async (req, res) => {
+router.get('/', auth(['ADMIN', 'MANAGER', 'CASHIER']), async (req, res) => {
   try {
     const categories = await prisma.expenseCategory.findMany({
       orderBy: { name: 'asc' }
@@ -16,29 +17,29 @@ router.get('/', async (req, res) => {
 });
 
 // Create a new expense category
-router.post('/', async (req, res) => {
+router.post('/', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
-    const { name } = req.body;
-    if (!name || name.trim() === '') {
+    const { name } = req.body || {};
+    if (typeof name !== 'string' || name.trim().length === 0) {
       return res.status(400).json({ message: 'Category name is required' });
     }
 
     const newCategory = await prisma.expenseCategory.create({
       data: { name: name.trim() }
     });
-    
+
     res.status(201).json(newCategory);
   } catch (error) {
     console.error('Error creating expense category:', error);
     if (error.code === 'P2002') {
-      return res.status(400).json({ message: 'An expense category with this name already exists' });
+      return res.status(409).json({ message: 'An expense category with this name already exists' });
     }
     res.status(500).json({ message: 'Server error creating expense category' });
   }
 });
 
 // Delete an expense category
-router.delete('/:id', async (req, res) => {
+router.delete('/:id', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const { id } = req.params;
     await prisma.expenseCategory.delete({
@@ -47,17 +48,20 @@ router.delete('/:id', async (req, res) => {
     res.json({ message: 'Expense category deleted successfully' });
   } catch (error) {
     console.error('Error deleting expense category:', error);
+    if (error.code === 'P2025') {
+      return res.status(404).json({ message: 'Expense category not found' });
+    }
     res.status(500).json({ message: 'Server error deleting expense category' });
   }
 });
 
 // Update an expense category
-router.put('/:id', async (req, res) => {
+router.put('/:id', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const { id } = req.params;
-    const { name } = req.body;
+    const { name } = req.body || {};
 
-    if (!name || name.trim() === '') {
+    if (typeof name !== 'string' || name.trim().length === 0) {
       return res.status(400).json({ message: 'Category name is required' });
     }
 
@@ -70,7 +74,10 @@ router.put('/:id', async (req, res) => {
   } catch (error) {
     console.error('Error updating expense category:', error);
     if (error.code === 'P2002') {
-      return res.status(400).json({ message: 'An expense category with this name already exists' });
+      return res.status(409).json({ message: 'An expense category with this name already exists' });
+    }
+    if (error.code === 'P2025') {
+      return res.status(404).json({ message: 'Expense category not found' });
     }
     res.status(500).json({ message: 'Server error updating expense category' });
   }
