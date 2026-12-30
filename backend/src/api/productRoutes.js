@@ -57,8 +57,8 @@ router.get('/', async (req, res) => {
       AND: [
         search ? {
           OR: [
-            { name: { contains: search } },
-            { barcode: { contains: search } }
+            { name: { contains: search, mode: 'insensitive' } },
+            { barcode: { contains: search, mode: 'insensitive' } }
           ]
         } : {},
         categoryId ? { categoryId } : {},

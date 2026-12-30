@@ -19,11 +19,13 @@ router.get('/active', auth(['ADMIN', 'MANAGER', 'CASHIER']), async (req, res) =>
 
     // Calculate live totals for the active shift
     const stats = await getShiftStats(activeShift.cashierId, activeShift.openingTime);
+    const expectedClosingCash = activeShift.openingCash + stats.cashSales - stats.expenses - stats.refunds;
     res.json({
       active: true,
       shift: {
         ...activeShift,
-        ...stats
+        ...stats,
+        expectedClosingCash
       }
     });
   } catch (error) {

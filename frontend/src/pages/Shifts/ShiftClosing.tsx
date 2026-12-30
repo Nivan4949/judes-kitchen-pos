@@ -103,8 +103,10 @@ const ShiftClosing = () => {
     const creditSales = Number(shift.creditSales) || 0;
     const expenses = Number(shift.expenses) || 0;
     const refunds = Number(shift.refunds) || 0;
-    const expectedCash = shift.expectedClosingCash ?? (openingCash + cashSales - expenses - refunds);
     const isClosed = Boolean(shift.closingTime);
+    const expectedCash = isClosed && shift.expectedClosingCash !== undefined && shift.expectedClosingCash !== null
+      ? Number(shift.expectedClosingCash)
+      : (openingCash + cashSales - expenses - refunds);
 
     printWindow.document.write(`
       <html>
