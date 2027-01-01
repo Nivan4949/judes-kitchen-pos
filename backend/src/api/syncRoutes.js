@@ -65,7 +65,7 @@ router.post('/orders', auth(['ADMIN', 'MANAGER', 'CASHIER']), async (req, res) =
           const rawMax = await tx.$queryRaw`
             SELECT MAX(CAST("invoiceNo" AS INTEGER)) as "maxNum" 
             FROM "Order" 
-            WHERE "invoiceNo" ~ '^[0-9]+$' AND "invoiceNo" NOT LIKE '9%'
+            WHERE "invoiceNo" ~ '^[0-9]{1,6}$'
           `;
           const maxNum = Number(rawMax[0]?.maxNum) || 99;
           invoiceNo = (maxNum + 1).toString();
@@ -75,7 +75,7 @@ router.post('/orders', auth(['ADMIN', 'MANAGER', 'CASHIER']), async (req, res) =
             const rawMax = await tx.$queryRaw`
               SELECT MAX(CAST("invoiceNo" AS INTEGER)) as "maxNum" 
               FROM "Order" 
-              WHERE "invoiceNo" ~ '^[0-9]+$' AND "invoiceNo" NOT LIKE '9%'
+              WHERE "invoiceNo" ~ '^[0-9]{1,6}$'
             `;
             const maxNum = Number(rawMax[0]?.maxNum) || 99;
             invoiceNo = (maxNum + 1).toString();

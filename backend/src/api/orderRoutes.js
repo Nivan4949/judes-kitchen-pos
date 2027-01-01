@@ -195,7 +195,7 @@ router.post('/', auth(['ADMIN', 'MANAGER', 'CASHIER', 'WAITER']), async (req, re
           : tx.$queryRaw`
               SELECT MAX(CAST("invoiceNo" AS INTEGER)) as "maxNum" 
               FROM "Order" 
-              WHERE "invoiceNo" ~ '^[0-9]+$' AND "invoiceNo" NOT LIKE '9%'
+              WHERE "invoiceNo" ~ '^[0-9]{1,6}$'
             `,
         getNextOrderNo(tx, orderCreatedAt)
       ]);
@@ -210,7 +210,7 @@ router.post('/', auth(['ADMIN', 'MANAGER', 'CASHIER', 'WAITER']), async (req, re
         const rawMax = await tx.$queryRaw`
           SELECT MAX(CAST("invoiceNo" AS INTEGER)) as "maxNum" 
           FROM "Order" 
-          WHERE "invoiceNo" ~ '^[0-9]+$' AND "invoiceNo" NOT LIKE '9%'
+          WHERE "invoiceNo" ~ '^[0-9]{1,6}$'
         `;
         const maxNum = Number(rawMax[0]?.maxNum) || 99;
         invoiceNo = (maxNum + 1).toString();
@@ -1079,7 +1079,7 @@ router.post('/:id/approve', auth(['ADMIN', 'MANAGER', 'CASHIER']), async (req, r
     const rawMax = await prisma.$queryRaw`
       SELECT MAX(CAST("invoiceNo" AS INTEGER)) as "maxNum" 
       FROM "Order" 
-      WHERE "invoiceNo" ~ '^[0-9]+$' AND "invoiceNo" NOT LIKE '9%'
+      WHERE "invoiceNo" ~ '^[0-9]{1,6}$'
     `;
     const maxNum = Number(rawMax[0]?.maxNum) || 99;
     finalInvoiceNo = String(maxNum + 1);
