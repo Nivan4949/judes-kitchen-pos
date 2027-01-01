@@ -9,6 +9,7 @@ const ProductManagement = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [search, setSearch] = useState('');
+  const [showInactive, setShowInactive] = useState(false);
   const [loading, setLoading] = useState(false);
 
   const fetchProducts = async () => {
@@ -55,7 +56,7 @@ const ProductManagement = () => {
   };
 
   const filteredProducts = products.filter(p => 
-    (p.is_active !== false) && 
+    (showInactive || p.is_active !== false) && 
     (p.name.toLowerCase().includes(search.toLowerCase()) || 
      p.barcode?.includes(search))
   );
@@ -77,8 +78,8 @@ const ProductManagement = () => {
       </div>
 
       <div className="bg-white rounded-2xl md:rounded-3xl shadow-xl border border-slate-100 overflow-hidden">
-        <div className="p-4 md:p-6 border-b border-slate-50 bg-slate-50/30">
-          <div className="relative max-w-md">
+        <div className="p-4 md:p-6 border-b border-slate-50 bg-slate-50/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="relative max-w-md w-full">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
             <input 
               type="text"
@@ -88,6 +89,15 @@ const ProductManagement = () => {
               onChange={(e) => setSearch(e.target.value)}
             />
           </div>
+          <label className="flex items-center gap-2 text-xs font-bold text-slate-600 cursor-pointer select-none whitespace-nowrap">
+            <input
+              type="checkbox"
+              checked={showInactive}
+              onChange={(e) => setShowInactive(e.target.checked)}
+              className="w-4 h-4 rounded text-brand-primary focus:ring-brand-primary border-slate-300"
+            />
+            <span>Show Inactive</span>
+          </label>
         </div>
 
         <div className="overflow-x-auto scrollbar-thin">
@@ -127,9 +137,9 @@ const ProductManagement = () => {
                     </td>
                     <td className="px-6 py-4 text-slate-600 truncate">{product.category?.name || 'General'}</td>
                     <td className="px-6 py-4">
-                      <p className="font-bold text-slate-800">₹{product.sellingPrice.toFixed(2)}</p>
-                      <p className="text-[10px] text-emerald-600 font-bold">MRP: ₹{(product.mrp || product.sellingPrice).toFixed(2)}</p>
-                      <p className="text-xs text-slate-400 font-medium">Cost: ₹{product.purchasePrice.toFixed(2)}</p>
+                      <p className="font-bold text-slate-800">₹{(product.sellingPrice ?? 0).toFixed(2)}</p>
+                      <p className="text-[10px] text-emerald-600 font-bold">MRP: ₹{(product.mrp || product.sellingPrice || 0).toFixed(2)}</p>
+                      <p className="text-xs text-slate-400 font-medium">Cost: ₹{(product.purchasePrice ?? 0).toFixed(2)}</p>
                     </td>
                     <td className="px-6 py-4">
                       <span className={`px-3 py-1 rounded-full text-xs font-bold ${

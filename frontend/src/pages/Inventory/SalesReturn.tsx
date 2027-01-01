@@ -19,6 +19,7 @@ import api from '../../api/api';
 interface Product {
   id: string;
   name: string;
+  barcode?: string | null;
   sellingPrice: number;
   gstRate: number;
   unit: string;
@@ -103,11 +104,13 @@ const SalesReturn = () => {
   const handleAddItem = (product: Product) => {
     const existing = returnItems.find(i => i.productId === product.id);
     if (existing) {
+      const gstRate = product.gstRate ?? 0;
       setReturnItems(returnItems.map(i => 
-        i.productId === product.id ? { ...i, quantity: i.quantity + 1, total: (i.quantity + 1) * i.price + ((i.quantity + 1) * i.price * (product.gstRate / 100)), taxAmount: (i.quantity + 1) * i.price * (product.gstRate / 100) } : i
+        i.productId === product.id ? { ...i, quantity: i.quantity + 1, total: (i.quantity + 1) * i.price + ((i.quantity + 1) * i.price * (gstRate / 100)), taxAmount: (i.quantity + 1) * i.price * (gstRate / 100) } : i
       ));
     } else {
-      const tax = product.sellingPrice * (product.gstRate / 100);
+      const gstRate = product.gstRate ?? 0;
+      const tax = product.sellingPrice * (gstRate / 100);
       setReturnItems([...returnItems, {
         productId: product.id,
         name: product.name,
@@ -125,7 +128,7 @@ const SalesReturn = () => {
     if (qty < 1) return;
     setReturnItems(returnItems.map(i => {
       if (i.productId === id) {
-        const itemTax = (i.price * (qty)) * (products.find(p => p.id === id)?.gstRate || 18) / 100;
+        const itemTax = (i.price * (qty)) * (products.find(p => p.id === id)?.gstRate ?? 0) / 100;
         return { ...i, quantity: qty, taxAmount: itemTax, total: (i.price * qty) + itemTax };
       }
       return i;
@@ -137,7 +140,7 @@ const SalesReturn = () => {
   };
 
   const handleSave = async (isNew = false) => {
-    if (!selectedCustomerId && returnItems.length === 0) {
+    if (!selectedCustomerId || returnItems.length === 0) {
       alert('Please select a customer and add at least one item.');
       return;
     }
@@ -401,7 +404,8 @@ const SalesReturn = () => {
                </div>
                <div className="max-h-[400px] overflow-y-auto space-y-2 pr-2 custom-scrollbar">
                   {products.filter(p => 
-                    p.name.toLowerCase().includes(searchTerm.toLowerCase())
+                    p.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+                    (p.barcode || '').toLowerCase().includes(searchTerm.toLowerCase())
                   ).map(p => (
                     <button 
                       key={p.id}

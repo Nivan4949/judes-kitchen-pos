@@ -6,6 +6,9 @@ const auth = require('../middleware/auth');
 // List devices for a user/admin
 router.get('/', auth(['ADMIN', 'MANAGER']), async (req, res) => {
     try {
+        if (req.user.role !== 'ADMIN' && !req.user.licenseId) {
+            return res.status(403).json({ message: 'No license associated with this account' });
+        }
         const where = req.user.role === 'ADMIN' ? {} : { licenseId: req.user.licenseId };
         const devices = await prisma.device.findMany({ 
             where,
@@ -19,8 +22,13 @@ router.get('/', auth(['ADMIN', 'MANAGER']), async (req, res) => {
 
 // Authorize/Deauthorize a device (Admin only)
 router.put('/:id/authorize', auth(['ADMIN']), async (req, res) => {
-    const { authorized } = req.body;
+    const { authorized } = req.body || {};
     const { id } = req.params;
+
+    if (typeof authorized !== 'boolean') {
+        return res.status(400).json({ message: 'authorized must be a boolean' });
+    }
+
     try {
         const device = await prisma.device.update({
             where: { id },
@@ -28,6 +36,9 @@ router.put('/:id/authorize', auth(['ADMIN']), async (req, res) => {
         });
         res.json({ message: `Device ${authorized ? 'authorized' : 'deauthorized'} successfully`, device });
     } catch (error) {
+        if (error && error.code === 'P2025') {
+            return res.status(404).json({ message: 'Device not found' });
+        }
         res.status(500).json({ error: error.message });
     }
 });
@@ -39,6 +50,9 @@ router.delete('/:id', auth(['ADMIN']), async (req, res) => {
         await prisma.device.delete({ where: { id } });
         res.json({ message: 'Device removed successfully' });
     } catch (error) {
+        if (error && error.code === 'P2025') {
+            return res.status(404).json({ message: 'Device not found' });
+        }
         res.status(500).json({ error: error.message });
     }
 });

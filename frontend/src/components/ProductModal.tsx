@@ -156,7 +156,9 @@ const ProductModal: React.FC<ProductModalProps> = ({ product, onClose, onSave })
         gstRate: Number(cleanData.gstRate) || 0,
         stockQuantity: Number(cleanData.stockQuantity) || 0,
         categoryId: cleanData.categoryId || null,
-        preparationTime: Number(cleanData.preparationTime) || 15,
+        preparationTime: (cleanData.preparationTime === '' || cleanData.preparationTime === null || cleanData.preparationTime === undefined)
+          ? 15
+          : (Number.isFinite(Number(cleanData.preparationTime)) ? Number(cleanData.preparationTime) : 15),
         availability: cleanData.availability ?? true
       };
 
@@ -300,7 +302,7 @@ const ProductModal: React.FC<ProductModalProps> = ({ product, onClose, onSave })
                   type="number"
                   className="w-full pl-7 pr-3 py-3 bg-slate-50 border-none rounded-xl focus:ring-2 focus:ring-brand-500 font-bold text-slate-800 outline-none"
                   value={formData.purchasePrice}
-                  onChange={(e) => setFormData({ ...formData, purchasePrice: parseFloat(e.target.value) })}
+                  onChange={(e) => setFormData({ ...formData, purchasePrice: parseFloat(e.target.value) || 0 })}
                 />
               </div>
             </div>
@@ -314,7 +316,7 @@ const ProductModal: React.FC<ProductModalProps> = ({ product, onClose, onSave })
                   type="number"
                   className="w-full pl-7 pr-3 py-3 bg-brand-50/50 border-none rounded-xl focus:ring-2 focus:ring-brand-500 font-bold text-slate-800 outline-none"
                   value={formData.sellingPrice}
-                  onChange={(e) => setFormData({ ...formData, sellingPrice: parseFloat(e.target.value) })}
+                  onChange={(e) => setFormData({ ...formData, sellingPrice: parseFloat(e.target.value) || 0 })}
                 />
               </div>
             </div>
@@ -390,7 +392,7 @@ const ProductModal: React.FC<ProductModalProps> = ({ product, onClose, onSave })
                 <input
                   type="number"
                   className="w-full px-4 py-3 bg-slate-50 border-none rounded-xl focus:ring-2 focus:ring-brand-500 font-bold text-slate-800 outline-none text-sm"
-                  value={formData.preparationTime || 15}
+                  value={formData.preparationTime ?? 15}
                   onChange={(e) => setFormData({ ...formData, preparationTime: parseInt(e.target.value) || 0 })}
                 />
               </div>
@@ -527,6 +529,12 @@ const ProductModal: React.FC<ProductModalProps> = ({ product, onClose, onSave })
                   <button type="button" onClick={() => {
                         const printWindow = window.open('', '_blank');
                         const svgHtml = barcodeRef.current?.outerHTML || '';
+                        const safeName = String(formData.name || 'Product')
+                          .replace(/&/g, '&amp;')
+                          .replace(/</g, '&lt;')
+                          .replace(/>/g, '&gt;')
+                          .replace(/"/g, '&quot;')
+                          .replace(/'/g, '&#39;');
                         printWindow?.document.write(`
                           <html>
                             <head><title>Print Barcode Label</title>
@@ -541,7 +549,7 @@ const ProductModal: React.FC<ProductModalProps> = ({ product, onClose, onSave })
                             </head>
                             <body>
                               <div class="label">
-                                <div class="name">${formData.name || 'Product'}</div>
+                                <div class="name">${safeName}</div>
                                 ${svgHtml}
                                 <div class="price">Rs. ${formData.sellingPrice || 0}</div>
                               </div>

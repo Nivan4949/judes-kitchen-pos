@@ -15,17 +15,26 @@ module.exports.logError = logError; // Export for orderRoutes.js
 
 const { getDateRange } = require('../utils/dateUtil');
 
+// Outstanding credit bills are sales even when payment is still pending.
+const billedOrderFilter = createdAt => ({
+  createdAt,
+  OR: [
+    { status: 'COMPLETED' },
+    { status: 'PENDING', paymentMode: 'CREDIT' }
+  ]
+});
+
 // 0. Dashboard Summary for Admin
-router.get('/summary', async (req, res) => {
+router.get('/summary', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const { timezoneOffset } = req.query;
-    const dateRange = getDateRange('Today', null, null, parseInt(timezoneOffset || 0));
+    const dateRange = getDateRange('Today', null, null, parseInt(timezoneOffset || 0, 10) || 0);
 
     // Today's Sales
     const todaySalesData = await prisma.order.aggregate({
       where: {
         createdAt: dateRange,
-        status: { not: 'CANCELLED' }
+        status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] }
       },
       _sum: { roundedTotal: true }
     });
@@ -53,13 +62,16 @@ router.get('/summary', async (req, res) => {
       }
     });
 
-    // Total Revenue (all time)
+    // Total Revenue (all time, excluding cancelled/pending approval)
     const totalRevenue = await prisma.order.aggregate({
+      where: { status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] } },
       _sum: { grandTotal: true }
     });
 
-    // Total Orders (all time)
-    const totalOrders = await prisma.order.count();
+    // Total Orders (all time, excluding cancelled/pending approval)
+    const totalOrders = await prisma.order.count({
+      where: { status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] } }
+    });
 
     // Low stock
     const lowStockAlerts = await prisma.product.count({
@@ -81,22 +93,22 @@ router.get('/summary', async (req, res) => {
       }
     });
 
-    // Top Selling Items today/all-time
-    const orderItems = await prisma.orderItem.findMany({
-      take: 100,
-      include: { product: true }
+    const sold = await prisma.orderItem.groupBy({
+      by: ['productId'],
+      where: { order: billedOrderFilter(dateRange) },
+      _sum: { quantity: true },
+      orderBy: [{ _sum: { quantity: 'desc' } }, { productId: 'asc' }],
+      take: 5
     });
-
-    const itemSalesMap = {};
-    orderItems.forEach(item => {
-      const name = item.product?.name || item.name || 'Unknown';
-      itemSalesMap[name] = (itemSalesMap[name] || 0) + item.quantity;
+    const dishes = await prisma.product.findMany({
+      where: { id: { in: sold.map(row => row.productId) } },
+      select: { id: true, name: true }
     });
-
-    const topSellingItems = Object.entries(itemSalesMap)
-      .map(([name, qty]) => ({ name, qty: Number(qty) }))
-      .sort((a, b) => b.qty - a.qty)
-      .slice(0, 5);
+    const dishNames = new Map(dishes.map(dish => [dish.id, dish.name]));
+    const topSellingItems = sold.map(row => ({
+      name: dishNames.get(row.productId),
+      qty: row._sum.quantity
+    }));
 
     // Payment Summary Today
     const todayPayments = await prisma.payment.findMany({
@@ -117,6 +129,7 @@ router.get('/summary', async (req, res) => {
 
     // Distribution (Category Sales)
     const categorySales = await prisma.orderItem.findMany({
+      where: { order: { status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] } } },
       include: { product: { include: { category: true } } }
     });
 
@@ -179,7 +192,7 @@ router.get('/summary', async (req, res) => {
 
     // 8. Today's Profit & Loss
     const todayOrderItems = await prisma.orderItem.findMany({
-      where: { order: { createdAt: dateRange } },
+      where: { order: { createdAt: dateRange, status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] } } },
       include: { product: true }
     }).catch(() => []);
     const todayCogs = todayOrderItems.reduce((sum, item) => sum + (Number(item.product?.purchasePrice || item.purchasePrice || 0) * item.quantity), 0);
@@ -213,8 +226,8 @@ router.get('/summary', async (req, res) => {
   } catch (error) {
     console.warn('Dashboard summary fallback triggered:', error.message);
     try {
-      const rawRev = await prisma.$queryRaw`SELECT SUM("grandTotal") as total FROM "Order"`;
-      const rawCount = await prisma.$queryRaw`SELECT COUNT(*) as count FROM "Order"`;
+      const rawRev = await prisma.$queryRaw`SELECT SUM("grandTotal") as total FROM "Order" WHERE status NOT IN ('CANCELLED', 'PENDING_APPROVAL')`;
+      const rawCount = await prisma.$queryRaw`SELECT COUNT(*) as count FROM "Order" WHERE status NOT IN ('CANCELLED', 'PENDING_APPROVAL')`;
       const rawLow = await prisma.$queryRaw`SELECT COUNT(*) as count FROM "Product" WHERE "stockQuantity" < 10`;
       const rawRecent = await prisma.$queryRaw`
         SELECT CAST(o.id AS TEXT) as id, o."invoiceNo", o."grandTotal", o."createdAt", c.name as "customerName"
@@ -247,15 +260,18 @@ router.get('/summary', async (req, res) => {
 });
 
 // 1. Sale Report
-router.get('/sales', async (req, res) => {
+router.get('/sales', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const { filter, startDate, endDate, timezoneOffset } = req.query;
-    const dateRange = getDateRange(filter, startDate, endDate, parseInt(timezoneOffset || 0));
+    const dateRange = getDateRange(filter, startDate, endDate, parseInt(timezoneOffset || 0, 10) || 0);
     
     let sales = [];
     try {
       sales = await prisma.order.findMany({
-        where: { createdAt: dateRange },
+        where: {
+          createdAt: dateRange,
+          status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] }
+        },
         include: { customer: true, payments: true },
         orderBy: { createdAt: 'desc' }
       });
@@ -269,6 +285,7 @@ router.get('/sales', async (req, res) => {
         FROM "Order" o
         LEFT JOIN "Customer" c ON o."customerId" = c.id
         WHERE o."createdAt" >= ${dateRange.gte} AND o."createdAt" <= ${dateRange.lte}
+          AND o.status NOT IN ('CANCELLED', 'PENDING_APPROVAL')
         ORDER BY o."createdAt" DESC
       `;
       // Normalize raw results to match Prisma object structure for frontend
@@ -304,7 +321,8 @@ router.get('/credit-sales', auth(['ADMIN', 'MANAGER']), async (req, res) => {
       credits = await prisma.order.findMany({
         where: { 
           createdAt: dateRange,
-          balance: { gt: 0 }
+          balance: { gt: 0 },
+          status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] }
         },
         include: { customer: true, payments: true }
       });
@@ -317,7 +335,8 @@ router.get('/credit-sales', auth(['ADMIN', 'MANAGER']), async (req, res) => {
           c.name as "customerName"
         FROM "Order" o
         LEFT JOIN "Customer" c ON o."customerId" = c.id
-        WHERE o.balance > 0 AND o."createdAt" >= ${dateRange.gte} AND o."createdAt" <= ${dateRange.lte}
+        WHERE o.balance > 0 AND o.status NOT IN ('CANCELLED', 'PENDING_APPROVAL')
+          AND o."createdAt" >= ${dateRange.gte} AND o."createdAt" <= ${dateRange.lte}
       `;
       credits = credits.map(c => ({
         ...c,
@@ -337,13 +356,16 @@ router.get('/credit-sales', auth(['ADMIN', 'MANAGER']), async (req, res) => {
 });
 
 // 1.1 Payment Mode Summary
-router.get('/payment-summary', async (req, res) => {
+router.get('/payment-summary', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const { filter, startDate, endDate } = req.query;
     const dateRange = getDateRange(filter, startDate, endDate);
     
     const orders = await prisma.order.findMany({
-      where: { createdAt: dateRange },
+      where: {
+        createdAt: dateRange,
+        status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] }
+      },
       select: { paymentMode: true, grandTotal: true }
     });
 
@@ -358,7 +380,7 @@ router.get('/payment-summary', async (req, res) => {
 });
 
 // 2. Purchase Report
-router.get('/purchase', async (req, res) => {
+router.get('/purchase', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const { filter, startDate, endDate, timezoneOffset } = req.query;
     const dateRange = getDateRange(filter, startDate, endDate, parseInt(timezoneOffset || 0));
@@ -388,20 +410,20 @@ router.get('/purchase', async (req, res) => {
 });
 
 // 3. Profit & Loss
-router.get('/profit-loss', async (req, res) => {
+router.get('/profit-loss', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const { filter, startDate, endDate, timezoneOffset } = req.query;
-    const dateRange = getDateRange(filter, startDate, endDate, parseInt(timezoneOffset || 0));
+    const dateRange = getDateRange(filter, startDate, endDate, parseInt(timezoneOffset || 0, 10) || 0);
     
     let totalSales, orderItems, opExpensesSum = 0, wastedStockSum = 0;
     
     try {
       totalSales = await prisma.order.aggregate({
-        where: { createdAt: dateRange, status: { not: 'CANCELLED' } },
+        where: { createdAt: dateRange, status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] } },
         _sum: { grandTotal: true }
       });
       orderItems = await prisma.orderItem.findMany({
-        where: { order: { createdAt: dateRange, status: { not: 'CANCELLED' } } },
+        where: { order: { createdAt: dateRange, status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] } } },
         include: { product: true }
       });
 
@@ -457,64 +479,35 @@ router.get('/profit-loss', async (req, res) => {
 });
 
 // 4. Day Book & 5. All Transactions (Combined Logically)
-router.get('/daybook', async (req, res) => {
+router.get('/daybook', auth(['ADMIN', 'MANAGER', 'CASHIER']), async (req, res) => {
   try {
     const { filter, startDate, endDate, timezoneOffset } = req.query;
     const dateFilter = filter || 'Today'; // Respect all filter types (Today, Week, Month, All, Custom)
-    const dateRange = getDateRange(dateFilter, startDate, endDate, parseInt(timezoneOffset || 0));
+    const dateRange = getDateRange(dateFilter, startDate, endDate, parseInt(timezoneOffset || 0, 10) || 0);
 
-    // 1. Fetch Sales (Bills) - For the transaction list reference
-    let sales = [];
-    try {
-      sales = await prisma.order.findMany({ 
-        where: { createdAt: dateRange },
-        include: { customer: true }
-      });
-    } catch (err) {
-      console.warn('Daybook sales fallback:', err.message);
-      sales = await prisma.$queryRaw`
-        SELECT 
-          CAST(o.id AS TEXT) as id, CAST(o."serverId" AS TEXT) as "serverId", o."grandTotal", o."invoiceNo", CAST(o."customerId" AS TEXT) as "customerId", o."createdAt",
-          c.name as "customerName"
-        FROM "Order" o
-        LEFT JOIN "Customer" c ON o."customerId" = c.id
-        WHERE o."createdAt" >= ${dateRange.gte} AND o."createdAt" <= ${dateRange.lte}
-      `;
-      sales = sales.map(s => ({
-        ...s,
-        customer: s.customerName ? { id: s.customerId, name: s.customerName } : null
-      }));
-    }
-
-    // 2. Fetch Actual Sales Payments (Source of Truth for Cash In)
+    // 1. Fetch Actual Sales Payments (Source of Truth for Cash In)
     const payments = await prisma.payment.findMany({
       where: { createdAt: dateRange, status: 'SUCCESS' },
       include: { order: { include: { customer: true } } }
-    }).catch(() => []);
+    });
 
-    // 3. Fetch Sales Returns (Credit Notes)
+    // 2. Fetch Sales Returns (Credit Notes)
     const salesReturns = await prisma.salesReturn.findMany({
       where: { createdAt: dateRange },
       include: { customer: true, order: true }
-    }).catch(() => []);
+    });
 
-    // 4. Fetch Expenses
-    let expenses = [];
-    try {
-      expenses = await prisma.expense.findMany({ where: { createdAt: dateRange } });
-    } catch (err) {
-      console.warn('Daybook expenses fallback:', err.message);
-      expenses = await prisma.$queryRaw`SELECT CAST(id AS TEXT) as id, amount, description, "createdAt", type FROM "Expense" WHERE "createdAt" >= ${dateRange.gte} AND "createdAt" <= ${dateRange.lte}`;
-    }
+    // 3. Fetch Expenses
+    const expenses = await prisma.expense.findMany({ where: { createdAt: dateRange } });
     
-    // 5. Fetch Purchase Events
-    const purchases = await prisma.purchase.findMany({ where: { date: dateRange } }).catch(() => []);
+    // 4. Fetch Purchase Events
+    const purchases = await prisma.purchase.findMany({ where: { date: dateRange } });
 
-    // 6. Fetch Individual Purchase Payments (Source of Truth for Purchase Cash Out)
+    // 5. Fetch Individual Purchase Payments (Source of Truth for Purchase Cash Out)
     const purchasePayments = await prisma.purchasePayment.findMany({ 
       where: { date: dateRange },
       include: { purchase: true }
-    }).catch(() => []);
+    });
     
     const transactions = [
       // Sales Payments
@@ -579,19 +572,19 @@ router.get('/daybook', async (req, res) => {
     });
   } catch (error) {
     console.error('Daybook Error:', error);
-    res.json({ transactions: [], cashIn: 0, cashOut: 0, netBalance: 0, error: error.message });
+    res.status(500).json({ error: error.message });
   }
 });
 
 // 6. Cashflow (Simplified to In/Out matching daybook)
-router.get('/cashflow', async (req, res) => {
+router.get('/cashflow', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   // Alias to DayBook logic but formatted for high level cashflow
   const queryString = new URLSearchParams(req.query).toString();
   res.redirect(`/api/reports/daybook?${queryString}`);
 });
 
 // 7. Balance Sheet (Summary snapshot)
-router.get('/balance-sheet', async (req, res) => {
+router.get('/balance-sheet', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     // 1. Inventory value
     const products = await prisma.product.findMany({
@@ -666,7 +659,7 @@ router.get('/balance-sheet', async (req, res) => {
 });
 
 // 8. Party Reports (All Parties)
-router.get('/parties', async (req, res) => {
+router.get('/parties', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const customers = await prisma.customer.findMany({
       orderBy: { totalSpent: 'desc' }
@@ -675,7 +668,7 @@ router.get('/parties', async (req, res) => {
   } catch (error) { res.status(500).json({ error: error.message }); }
 });
 
-router.get('/party-statement/:id', async (req, res) => {
+router.get('/party-statement/:id', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const { id } = req.params;
     // Try Prisma first
@@ -709,11 +702,14 @@ router.get('/party-statement/:id', async (req, res) => {
 });
 
 // 9.1 All Suppliers
-router.get('/suppliers', async (req, res) => {
+router.get('/suppliers', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const suppliers = await prisma.supplier.findMany({
       include: {
-        purchases: { select: { grandTotal: true, balanceDue: true, createdAt: true } },
+        purchases: {
+          select: { grandTotal: true, balanceDue: true, date: true, createdAt: true },
+          orderBy: { date: 'desc' }
+        },
         purchaseReturns: { select: { totalAmount: true } }
       }
     });
@@ -722,7 +718,7 @@ router.get('/suppliers', async (req, res) => {
       const totalPurchased = s.purchases.reduce((sum, p) => sum + p.grandTotal, 0);
       const totalReturned = s.purchaseReturns.reduce((sum, r) => sum + r.totalAmount, 0);
       const totalBalance = s.purchases.reduce((sum, p) => sum + p.balanceDue, 0);
-      const lastPurchase = s.purchases.length > 0 ? s.purchases[0].createdAt : s.createdAt;
+      const lastPurchase = s.purchases.length > 0 ? (s.purchases[0].date || s.purchases[0].createdAt) : s.createdAt;
 
       return {
         id: s.id,
@@ -740,7 +736,7 @@ router.get('/suppliers', async (req, res) => {
 });
 
 // 9.2 Supplier Ledger (Enhanced)
-router.get('/supplier-ledger', async (req, res) => {
+router.get('/supplier-ledger', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const { supplierId, supplierName } = req.query;
     if (!supplierId && !supplierName) return res.status(400).json({ error: 'Supplier ID or Name required' });
@@ -750,16 +746,16 @@ router.get('/supplier-ledger', async (req, res) => {
       supplier = await prisma.supplier.findUnique({
         where: { id: supplierId },
         include: {
-          purchases: { include: { payments: true } },
-          purchaseReturns: true
+          purchases: { include: { payments: true }, orderBy: { date: 'asc' } },
+          purchaseReturns: { orderBy: { date: 'asc' } }
         }
       });
     } else {
       supplier = await prisma.supplier.findFirst({
         where: { name: supplierName },
         include: {
-          purchases: { include: { payments: true } },
-          purchaseReturns: true
+          purchases: { include: { payments: true }, orderBy: { date: 'asc' } },
+          purchaseReturns: { orderBy: { date: 'asc' } }
         }
       });
     }
@@ -781,16 +777,20 @@ router.get('/supplier-ledger', async (req, res) => {
     // 2. Purchases
     supplier.purchases.forEach(p => {
       transactions.push({
+        id: p.id,
         date: p.date,
         type: 'PURCHASE',
         description: `Invoice: ${p.invoiceNo}`,
         amount: p.grandTotal,
+        balanceDue: p.balanceDue,
+        paymentStatus: p.paymentStatus,
         reference: p.invoiceNo
       });
 
       // 3. Individual Payments
       p.payments?.forEach(pay => {
         transactions.push({
+          id: pay.id,
           date: pay.date,
           type: 'PAYMENT',
           description: `Payment via ${pay.method}`,
@@ -803,6 +803,7 @@ router.get('/supplier-ledger', async (req, res) => {
     // 4. Returns
     supplier.purchaseReturns.forEach(r => {
       transactions.push({
+        id: r.id,
         date: r.date,
         type: 'RETURN',
         description: `Return: ${r.returnNo}`,
@@ -811,21 +812,23 @@ router.get('/supplier-ledger', async (req, res) => {
       });
     });
 
-    // Sort and calculate balance
-    transactions.sort((a,b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+    // Sort chronologically, pinning OPENING first
+    transactions.sort((a, b) => {
+      if (a.type === 'OPENING') return -1;
+      if (b.type === 'OPENING') return 1;
+      return new Date(a.date).getTime() - new Date(b.date).getTime();
+    });
     
     let runningBalance = 0;
     const ledger = transactions.map(t => {
-      // For the unified Purchases table in Reports.tsx, we need p.balanceDue etc.
-      // But we will also send the full ledger for future UI enhancements.
       runningBalance += t.amount;
       return { 
         ...t, 
         runningBalance,
-        // Frontend compatibility for line 706/707
+        // Frontend compatibility for Reports.tsx (actual per-bill balanceDue on PURCHASE rows)
         grandTotal: Math.abs(t.amount),
-        balanceDue: runningBalance,
-        paymentStatus: t.amount > 0 ? (runningBalance > 0 ? 'PARTIAL' : 'PAID') : 'PAID'
+        balanceDue: t.type === 'PURCHASE' ? t.balanceDue : (t.type === 'OPENING' ? runningBalance : 0),
+        paymentStatus: t.type === 'PURCHASE' ? t.paymentStatus : 'PAID'
       };
     });
 
@@ -844,9 +847,10 @@ router.get('/supplier-ledger', async (req, res) => {
 });
 
 // 10. Party Wise Profit & Loss
-router.get('/party-profit', async (req, res) => {
+router.get('/party-profit', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const orders = await prisma.order.findMany({
+      where: { status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] } },
       include: { customer: true, orderItems: { include: { product: true } } }
     });
     
@@ -869,7 +873,7 @@ router.get('/party-profit', async (req, res) => {
 });
 
 // 11. Stock Summary Report
-router.get('/stock-summary', async (req, res) => {
+router.get('/stock-summary', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const products = await prisma.product.findMany({
       where: { is_active: true }
@@ -886,41 +890,37 @@ router.get('/stock-summary', async (req, res) => {
 });
 
 // 12. Item Wise Profit & Loss
-router.get('/item-profit', async (req, res) => {
+router.get('/item-profit', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const { filter, startDate, endDate } = req.query;
     const dateRange = getDateRange(filter, startDate, endDate);
 
     const orderItems = await prisma.orderItem.findMany({
-      where: {
-        order: {
-          createdAt: dateRange
-        }
-      },
+      where: { order: billedOrderFilter(dateRange) },
       include: { product: true }
     });
     
     const itemProfit = orderItems.reduce((acc, item) => {
       if (!item.product) return acc;
-      const name = item.product.name;
-      if (!acc[name]) acc[name] = { qtySold: 0, revenue: 0, cost: 0, profit: 0 };
+      const key = item.productId;
+      if (!acc[key]) acc[key] = { id: item.productId, name: item.product.name, qtySold: 0, revenue: 0, cost: 0, profit: 0 };
       
-      const rev = item.price * item.quantity;
+      const rev = (item.price * item.quantity) - (Number(item.discount) || 0);
       const cost = item.product.purchasePrice * item.quantity;
       
-      acc[name].qtySold += item.quantity;
-      acc[name].revenue += rev;
-      acc[name].cost += cost;
-      acc[name].profit += (rev - cost);
+      acc[key].qtySold += item.quantity;
+      acc[key].revenue += rev;
+      acc[key].cost += cost;
+      acc[key].profit += (rev - cost);
       return acc;
     }, {});
     
-    res.json(Object.entries(itemProfit).map(([name, data]) => ({ name, ...data })).sort((a,b) => b.profit - a.profit));
+    res.json(Object.values(itemProfit).sort((a, b) => b.profit - a.profit));
   } catch (error) { res.status(500).json({ error: error.message }); }
 });
 
 // 13. Expense Reports 
-router.get('/expenses', async (req, res) => {
+router.get('/expenses', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const { filter, startDate, endDate } = req.query;
     const dateRange = getDateRange(filter, startDate, endDate);
@@ -941,25 +941,25 @@ router.get('/expenses', async (req, res) => {
 });
 
 // 14. All Transactions alias
-router.get('/transactions', async (req, res) => {
+router.get('/transactions', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   const queryString = new URLSearchParams(req.query).toString();
   res.redirect(`/api/reports/daybook?${queryString}`);
 });
 
 // Credit Note Report Alias
-router.get('/credit-notes', async (req, res) => {
+router.get('/credit-notes', auth(['ADMIN', 'MANAGER', 'CASHIER']), async (req, res) => {
   const queryString = new URLSearchParams(req.query).toString();
   res.redirect(`/api/sales-returns?${queryString}`);
 });
 
 // Debit Note Report Alias
-router.get('/debit-notes', async (req, res) => {
+router.get('/debit-notes', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   const queryString = new URLSearchParams(req.query).toString();
   res.redirect(`/api/purchase-returns?${queryString}`);
 });
 
 // 15. Stock Detail
-router.get('/stock-detail/:id', async (req, res) => {
+router.get('/stock-detail/:id', auth(['ADMIN', 'MANAGER']), async (req, res) => {
   try {
     const { id } = req.params;
     const product = await prisma.product.findUnique({
@@ -980,7 +980,7 @@ router.post('/test-whatsapp', auth(['ADMIN']), async (req, res) => {
     // 1. Gather Diagnostic Data
     const apiURL = process.env.WHATSAPP_API_URL;
     const apiKey = process.env.WHATSAPP_API_KEY;
-    const host = req.headers.host;
+    const host = String(req.headers.host || '');
     const protocol = req.protocol || 'https';
     const appUrlOverride = process.env.APP_URL;
 
@@ -989,9 +989,9 @@ router.post('/test-whatsapp', auth(['ADMIN']), async (req, res) => {
       config: {
         apiUrlPresent: !!apiURL,
         apiKeyPresent: !!apiKey,
-        detectedHost: host,
+        detectedHost: host || 'MISSING',
         appUrlOverride: appUrlOverride || 'NOT_SET',
-        publicAccessibility: !host.includes('localhost') && !host.includes('127.0.0.1')
+        publicAccessibility: Boolean(host) && !host.includes('localhost') && !host.includes('127.0.0.1')
       },
       tests: []
     };
@@ -1057,12 +1057,15 @@ router.get('/staff-activity', auth(['ADMIN']), async (req, res) => {
       }
     });
 
+    const firstAdminId = users.find(u => u.role === 'ADMIN')?.id || null;
+
     const staffStats = await Promise.all(users.map(async (user) => {
-      // Attribute orders to this user, plus legacy orders (null creator) to the Admin
+      // Attribute legacy orders (null creatorId) to the first Admin only to prevent double-counting
       const whereClause = {
+        status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] },
         OR: [
           { creatorId: user.id },
-          ...(user.role === 'ADMIN' ? [{ creatorId: { equals: null } }] : [])
+          ...(firstAdminId && user.id === firstAdminId ? [{ creatorId: { equals: null } }] : [])
         ]
       };
 
@@ -1109,7 +1112,8 @@ router.get('/waiter-sales', auth(['ADMIN', 'MANAGER']), async (req, res) => {
     const orders = await prisma.order.findMany({
       where: {
         createdAt: dateRange,
-        waiterName: { not: null }
+        waiterName: { not: null },
+        status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] }
       },
       select: {
         waiterName: true,
@@ -1142,7 +1146,8 @@ router.get('/table-sales', auth(['ADMIN', 'MANAGER']), async (req, res) => {
     const orders = await prisma.order.findMany({
       where: {
         createdAt: dateRange,
-        tableName: { not: null }
+        tableName: { not: null },
+        status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] }
       },
       select: {
         tableName: true,
@@ -1224,7 +1229,8 @@ router.get('/discounts-report', auth(['ADMIN', 'MANAGER']), async (req, res) => 
     const orders = await prisma.order.findMany({
       where: {
         createdAt: dateRange,
-        discount: { gt: 0 }
+        discount: { gt: 0 },
+        status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] }
       },
       select: {
         invoiceNo: true,

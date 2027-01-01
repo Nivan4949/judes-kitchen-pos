@@ -1,7 +1,7 @@
 import { offlineDB } from './offlineDB';
 import api from '../api/api';
 
-const API_BASE_URL = '/api';
+let activeSync;
 
 export const addToSyncQueue = async (action, data) => {
   await offlineDB.put('syncQueue', {
@@ -9,13 +9,14 @@ export const addToSyncQueue = async (action, data) => {
     data,
     timestamp: Date.now(),
   });
-  processSyncQueue();
+  processSyncQueue().catch(error => console.error('Background sync failed:', error));
 };
 
-export const processSyncQueue = async () => {
-  if (!navigator.onLine) return;
+const syncPendingItems = async () => {
+  if (!navigator.onLine) throw new Error('Device is offline.');
 
   const queue = await offlineDB.getAll('syncQueue');
+  let remaining = queue.length;
   const orders = queue.filter(item => item.action === 'CREATE_ORDER');
   
   if (orders.length > 0) {
@@ -34,6 +35,7 @@ export const processSyncQueue = async () => {
         );
         if (queueItem) {
           await offlineDB.delete('syncQueue', queueItem.id);
+          remaining--;
         }
 
         // Also update local 'orders' store
@@ -72,12 +74,23 @@ export const processSyncQueue = async () => {
       if (item.action === 'UPDATE_PRODUCT') {
         await api.put(`/products/${item.data.id}`, item.data, { skipAuthRedirect: true });
       }
+      if (item.action !== 'UPDATE_PRODUCT') continue;
       await offlineDB.delete('syncQueue', item.id);
+      remaining--;
     } catch (error) {
       console.error('Individual sync failed for item:', item.id, error);
     }
   }
+  if (remaining > 0) throw new Error(remaining + ' queued changes still need to sync. Retry when connected.');
 };
 
-// Auto-sync when coming back online
-window.addEventListener('online', processSyncQueue);
+export const processSyncQueue = () => {
+  if (!activeSync) {
+    activeSync = syncPendingItems().finally(() => { activeSync = undefined; });
+  }
+  return activeSync;
+};
+
+window.addEventListener('online', () => {
+  processSyncQueue().catch(error => console.error('Background sync failed:', error));
+});

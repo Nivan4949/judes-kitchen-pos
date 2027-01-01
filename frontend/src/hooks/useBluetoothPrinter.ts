@@ -97,8 +97,6 @@ export const useBluetoothPrinter = () => {
             const dev = devices.find((d: any) => d.id === lastId) || devices[0];
             
             setIsConnecting(true);
-            // Wait for system to settle
-            await new Promise(r => setTimeout(r, 1000));
             
             // Set device immediately so if gatt.connect() fails in background,
             // ensureConnected() can retry it later on user gesture.
@@ -206,7 +204,7 @@ export const useBluetoothPrinter = () => {
           }
         } catch (e: any) {
           console.warn(`Reconnection attempt ${i + 1} failed`);
-          await new Promise(resolve => setTimeout(resolve, 1000));
+          if (i + 1 < retries) await new Promise(resolve => setTimeout(resolve, 1000));
         }
       }
     }
@@ -218,12 +216,13 @@ export const useBluetoothPrinter = () => {
     localStorage.removeItem('lastConnectedPrinterId');
   }, [globalDisconnect]);
 
-  const print = useCallback(async (data: Uint8Array) => {
+  const print = useCallback(async (data: Uint8Array, reconnectAttempts = 3) => {
     try {
       isPrintingRef.current = true;
-      const ok = await ensureConnected();
+      const ok = await ensureConnected(reconnectAttempts);
       if (!ok) throw new Error('Printer is disconnected. Please reconnect.');
       
+      const characteristic = usePrinterStore.getState().characteristic;
       if (!characteristic) throw new Error('Printer not ready.');
 
       // 120 bytes is a safe, optimal chunk size for Bluetooth printers (MTU is usually negotiated up to 512, safe fallback).
@@ -254,7 +253,7 @@ export const useBluetoothPrinter = () => {
     } finally {
       isPrintingRef.current = false;
     }
-  }, [characteristic, ensureConnected]);
+  }, [ensureConnected]);
 
   return { connect, disconnect, print, isConnected, isConnecting, device, error, ensureConnected };
 };

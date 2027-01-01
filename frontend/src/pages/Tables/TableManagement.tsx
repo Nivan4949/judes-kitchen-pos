@@ -48,12 +48,14 @@ const TableManagement = () => {
     return () => clearInterval(interval);
   }, []);
 
-  // Set default active section
+  // Set default active section or reset if active section was deleted
   useEffect(() => {
-    if (sections.length > 0 && !activeSectionId) {
+    if (sections.length > 0 && (!activeSectionId || !sections.some(s => s.id === activeSectionId))) {
       setActiveSectionId(sections[0].id);
+    } else if (sections.length === 0 && activeSectionId) {
+      setActiveSectionId(null);
     }
-  }, [sections]);
+  }, [sections, activeSectionId]);
 
   const getElapsedTime = (occupiedAtStr: string) => {
     if (!occupiedAtStr) return '';
@@ -193,6 +195,9 @@ const TableManagement = () => {
     if (!confirm('Are you sure you want to delete this section? All tables in this section will be unassigned.')) return;
     try {
       await api.delete(`/tables/sections/${sectionId}`);
+      if (activeSectionId === sectionId) {
+        setActiveSectionId(null);
+      }
       fetchSections();
       fetchTables();
     } catch (err: any) {
@@ -303,11 +308,24 @@ const TableManagement = () => {
               {/* Bottom running stats */}
               <div className="shrink-0">
                 {isOccupied && (
-                  <div className="flex justify-between items-center bg-amber-50/50 p-2 rounded-xl border border-amber-100/50">
-                    <span className="text-xs font-black text-amber-700">₹{table.runningOrderAmount.toFixed(0)}</span>
-                    <span className="text-[10px] font-mono font-bold text-amber-600 flex items-center gap-1 shrink-0">
-                      <Clock size={10} /> {getElapsedTime(table.occupiedAt)}
-                    </span>
+                  <div className="space-y-1.5">
+                    <div className="flex justify-between items-center bg-amber-50/50 p-2 rounded-xl border border-amber-100/50">
+                      <span className="text-xs font-black text-amber-700">₹{(table.runningOrderAmount ?? 0).toFixed(0)}</span>
+                      <span className="text-[10px] font-mono font-bold text-amber-600 flex items-center gap-1 shrink-0">
+                        <Clock size={10} /> {getElapsedTime(table.occupiedAt)}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedTable(table);
+                        setActionType(null);
+                      }}
+                      className="w-full py-1 bg-slate-900 hover:bg-slate-800 text-white text-[9px] font-black uppercase tracking-widest rounded-lg transition-all"
+                    >
+                      Manage
+                    </button>
                   </div>
                 )}
                 {!isOccupied && (
@@ -350,12 +368,26 @@ const TableManagement = () => {
             <h2 className="text-xl font-black text-slate-900 mb-1">Table {selectedTable.number} Options</h2>
             <p className="text-xs text-slate-500 mb-6 uppercase tracking-wider font-bold">Current Status: {selectedTable.status}</p>
 
+            {selectedTable.status === 'OCCUPIED' && selectedTable.currentOrderId && (
+              <button
+                type="button"
+                onClick={() => {
+                  const t = selectedTable;
+                  setSelectedTable(null);
+                  setActionType(null);
+                  handleTableClick(t);
+                }}
+                className="w-full mb-4 py-3 bg-brand-primary hover:bg-brand-secondary text-white rounded-2xl font-black text-xs uppercase tracking-wider shadow"
+              >
+                Open Running Bill
+              </button>
+            )}
+
             <div className="grid grid-cols-2 gap-4">
               <button 
                 onClick={() => {
                   if (selectedTable.status !== 'OCCUPIED') return alert('Only occupied tables can be transferred.');
                   setActionType('TRANSFER');
-                  loadSplitItems(selectedTable);
                 }}
                 className="flex flex-col items-center gap-2 p-4 bg-slate-50 hover:bg-brand-50 border border-slate-100 rounded-2xl hover:border-brand-200 transition-all text-center"
               >

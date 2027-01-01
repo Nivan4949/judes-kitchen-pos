@@ -1,4 +1,4 @@
-const { exec } = require('child_process');
+const { execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -52,15 +52,15 @@ function getPgDumpPath() {
       'C:\\Program Files\\PostgreSQL\\14\\bin\\pg_dump.exe'
     ];
     for (const p of standardPaths) {
-      if (fs.existsSync(p)) return `"${p}"`;
+      if (fs.existsSync(p)) return p;
     }
   }
   return 'pg_dump';
 }
 
-async function runCommand(command) {
+async function runExecFile(file, args) {
   return new Promise((resolve, reject) => {
-    exec(command, (error, stdout, stderr) => {
+    execFile(file, args, { shell: false }, (error, stdout, stderr) => {
       if (error) {
         reject(error);
       } else {
@@ -205,8 +205,8 @@ async function prismaJsonBackup(filePath) {
     'salesReturn', 'salesReturnItem', 'orderItem', 'purchaseReturn', 
     'purchaseReturnItem', 'inventoryLog', 'payment', 'expense', 'purchase', 
     'purchasePayment', 'purchaseItem', 'expenseCategory', 'userActivity', 
-    'tableSection', 'table', 'kot', 'kotItem', 'shift', 'rawMaterial', 
-    'rawMaterialPurchase', 'rawMaterialPurchaseItem', 'wastageEntry', 
+    'tableSection', 'table', 'kOT', 'kOTItem', 'shift', 'rawMaterial', 
+    'rawMaterialPurchase', 'rawMaterialPurchaseItem', 'stockMovement', 'wastageEntry', 
     'recipeMatrix', 'productionBatch', 'productionBatchItem'
   ];
 
@@ -235,12 +235,12 @@ async function performBackup() {
 
   try {
     const dbUrl = getDatabaseUrl();
-    const pgDumpCmd = getPgDumpPath();
-    const command = `${pgDumpCmd} --dbname="${dbUrl}" -F p -O -f "${filePath}"`;
+    const pgDumpBin = getPgDumpPath();
+    const pgDumpArgs = [`--dbname=${dbUrl}`, '-F', 'p', '-O', '-f', filePath];
 
     let pgDumpSuccess = false;
     try {
-      await runCommand(command);
+      await runExecFile(pgDumpBin, pgDumpArgs);
       if (fs.existsSync(filePath) && fs.statSync(filePath).size > 0) {
         pgDumpSuccess = true;
         log(`Successfully created pg_dump SQL backup at ${filePath}`, logsContainer);

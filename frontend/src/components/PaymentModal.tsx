@@ -1,3 +1,4 @@
+import { processSyncQueue } from '../utils/syncQueue';
 import React, { useState, useEffect } from 'react';
 import { X, CheckCircle2, QrCode, CreditCard, Banknote, User, Gift, Plus, BadgePercent, RefreshCw } from 'lucide-react';
 import NumericKeypad from '../components/NumericKeypad';
@@ -13,7 +14,7 @@ interface PaymentModalProps {
 }
 
 const PaymentModal: React.FC<PaymentModalProps> = ({ onPaymentComplete, onClose }) => {
-  const { cart, customer, setCustomer, getTotals, loyaltyPointsRedeemed, appliedPoints, setLoyaltyDiscount, setManualDiscount } = usePOSStore();
+  const { cart, customer, setCustomer, getTotals, appliedPoints, setLoyaltyDiscount, setManualDiscount } = usePOSStore();
   const { settings } = useRestaurantStore();
   const { subtotal, taxTotal, grandTotal, roundedTotal, loyaltyDiscount, manualDiscount } = getTotals();
 
@@ -37,21 +38,27 @@ const PaymentModal: React.FC<PaymentModalProps> = ({ onPaymentComplete, onClose 
     }
   }, [roundedTotal, isAmountCustom]);
 
+  const submitPaymentRef = React.useRef<() => Promise<void>>(async () => {});
+  const onCloseRef = React.useRef(onClose);
+  const loadingRef = React.useRef(loading);
+  onCloseRef.current = onClose;
+  loadingRef.current = loading;
+
   // Hardware Keyboard Support
   useEffect(() => {
     const handleKeys = (e: KeyboardEvent) => {
       if (e.key === 'Enter') {
         e.preventDefault();
-        if (!loading) {
-          submitPayment();
+        if (!loadingRef.current) {
+          void submitPaymentRef.current();
         }
-      } else if (e.key === 'Escape') {
-        onClose();
+      } else if (e.key === 'Escape' && !loadingRef.current) {
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', handleKeys);
     return () => window.removeEventListener('keydown', handleKeys);
-  }, [amountPaid, loading]);
+  }, []);
 
   const isCreditMode = paymentMethod === 'CREDIT';
   const numAmount = parseFloat(amountPaid) || 0;
@@ -86,12 +93,17 @@ const PaymentModal: React.FC<PaymentModalProps> = ({ onPaymentComplete, onClose 
     }
   };
 
+  submitPaymentRef.current = submitPayment;
+
   const handleKeypadInput = (val: string) => {
     setAmountPaid((prev: string) => {
-      // Clear on first edit or if zero
-      if (!isAmountCustom || prev === '0') {
+      // Clear on first edit or if zero (unless entering a decimal point)
+      if (!isAmountCustom || (prev === '0' && val !== '.')) {
         setIsAmountCustom(true);
-        return val;
+        return val === '.' ? '0.' : val;
+      }
+      if (val === '.' && prev.includes('.')) {
+        return prev;
       }
       return prev + val;
     });
@@ -108,6 +120,27 @@ const PaymentModal: React.FC<PaymentModalProps> = ({ onPaymentComplete, onClose 
   };
 
 
+
+  if (loading) {
+    return (
+      <div className="fixed inset-0 z-[200] flex items-center justify-center bg-slate-900/80 p-4">
+        <section aria-label="Pending receipt" className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-xl">
+          <h2 className="text-xl font-bold">Receipt preview</h2>
+          <p role="status" className="mt-1 text-sm text-slate-600">Awaiting sale confirmation…</p>
+          <ul className="my-5 max-h-[40vh] overflow-y-auto divide-y">
+            {cart.map((item, index) => (
+              <li key={index} className="flex justify-between gap-3 py-2">
+                <span>{item.name}</span><span>×{item.quantity}</span>
+              </li>
+            ))}
+          </ul>
+          <div className="flex justify-between border-t pt-3 font-bold">
+            <span>Total</span><span>₹{roundedTotal.toFixed(2)}</span>
+          </div>
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 bg-slate-900/80 backdrop-blur-sm flex items-center justify-center z-[200] p-4">

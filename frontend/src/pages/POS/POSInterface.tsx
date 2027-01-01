@@ -1,3 +1,4 @@
+import { processSyncQueue } from '../../utils/syncQueue';
 import React, { useState, useEffect, ChangeEvent, useRef } from 'react';
 import { Search, ShoppingCart, User, CreditCard, Trash2, Plus, Minus, Scan, Maximize, Minimize, Camera, Wifi, WifiOff, X, LayoutGrid, Printer, CheckCircle, Smartphone, Battery, ChevronRight, ChevronUp, ChevronDown, Clock, Star, Users, HandCoins, Bluetooth, BluetoothOff, RefreshCw } from 'lucide-react';
 import { Html5QrcodeScanner } from 'html5-qrcode';
@@ -16,6 +17,14 @@ import InstallPrompt from '../../components/InstallPrompt';
 import CustomerSelectionModal from '../../components/CustomerSelectionModal';
 import RedeemPointsModal from '../../components/RedeemPointsModal';
 import ProductCard from '../../components/ProductCard';
+
+const escapeHtml = (value: any): string =>
+  String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 
 const POSInterface: React.FC = () => {
   const user = useAuthStore(state => state.user);
@@ -53,6 +62,7 @@ const POSInterface: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [recentOrder, setRecentOrder] = useState<any>(null);
+  const [pendingBill, setPendingBill] = useState<any>(null);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
@@ -124,6 +134,11 @@ const POSInterface: React.FC = () => {
   };
 
   const [cancellationReasons, setCancellationReasons] = useState<{[key: string]: string}>({});
+  const [kotCount, setKotCount] = useState(0);
+
+  useEffect(() => {
+    if (!activeOrderId) setKotCount(0);
+  }, [activeOrderId]);
 
   const handleRemoveFromCart = (item: CartItem) => {
     if (activeOrderId && item.originalQuantity && item.originalQuantity > 0) {
@@ -133,9 +148,10 @@ const POSInterface: React.FC = () => {
         alert('Cancellation reason is required.');
         return;
       }
+      const cancelKey = `${item.id}::${item.selectedVariant?.name || ''}`;
       setCancellationReasons(prev => ({
         ...prev,
-        [item.cartLineId || item.id]: reason
+        [cancelKey]: reason
       }));
     }
     removeFromCart(item.cartLineId || item.id);
@@ -150,9 +166,10 @@ const POSInterface: React.FC = () => {
         alert('Reason is required for quantity reduction.');
         return;
       }
+      const cancelKey = `${item.id}::${item.selectedVariant?.name || ''}`;
       setCancellationReasons(prev => ({
         ...prev,
-        [item.cartLineId || item.id]: reason
+        [cancelKey]: reason
       }));
     }
     updateQuantity(item.cartLineId || item.id, newQty);
@@ -407,7 +424,9 @@ const POSInterface: React.FC = () => {
       amountPaid: parseFloat(amount) || 0,
       balance: Math.max(0, roundedTotal - (parseFloat(amount) || 0)),
       paymentMode: method,
-      orderType: orderType,
+      orderType: orderMode === 'Delivery' ? 'Delivery' : (orderType || orderMode),
+      orderMode,
+      kotCount,
       discount: loyaltyDiscount + manualDiscount,
       manualDiscount: manualDiscount,
       loyaltyPointsRedeemed: appliedPoints,
@@ -428,14 +447,24 @@ const POSInterface: React.FC = () => {
     try {
       setIsSyncing(true);
 
+      setPendingBill({ ...orderData, invoiceNo: 'Pending confirmation' });
       // Persist directly to Supabase via API
-      const response = activeOrderId
-        ? await api.put(`/orders/${activeOrderId}`, { ...orderData, status: 'COMPLETED' })
-        : await api.post('/orders', orderData, {
-            headers: { 'x-terminal-id': 'T1' }
-          });
-
-      const confirmedOrder = response.data;
+      let confirmedOrder;
+      try {
+        const response = activeOrderId
+          ? await api.put(`/orders/${activeOrderId}`, { ...orderData, status: 'COMPLETED' })
+          : await api.post('/orders', orderData, { headers: { 'x-terminal-id': 'T1' } });
+        confirmedOrder = response.data;
+      } catch (requestError: any) {
+        if (requestError.response) throw requestError;
+        // A lost reply can follow a successful commit. Check before offering a retry.
+        const lookup = await api.get(`/orders/${orderData.id}`).catch(() => null);
+        if (lookup?.data?.id !== orderData.id || (activeOrderId && lookup.data.status !== 'COMPLETED')) {
+          throw new Error('Sale confirmation unavailable. Keep this checkout open, reconnect, and check the bill in order history before retrying.');
+        }
+        confirmedOrder = lookup.data;
+      }
+      setPendingBill(null);
       pendingOrderRef.current = null;
       setRecentOrder(confirmedOrder);
       clearCart();
@@ -470,6 +499,7 @@ const POSInterface: React.FC = () => {
         fetchTables();
       }
     } catch (error: any) {
+      setPendingBill(null);
       console.error('Checkout error on Supabase:', error);
       alert(error.response?.data?.error || error.message || 'Failed to complete order on database.');
     } finally {
@@ -488,14 +518,14 @@ const POSInterface: React.FC = () => {
 
     const itemsHtml = (kotData.items || []).map((item: any) => {
       const variantSuffix = item.variant ? ` (${item.variant})` : '';
-      const fullName = item.name + variantSuffix;
+      const fullName = escapeHtml(`${item.name ?? ''}${variantSuffix}`);
       let modifiersHtml = '';
       if (item.modifiers && Array.isArray(item.modifiers) && item.modifiers.length > 0) {
-        modifiersHtml = item.modifiers.map((m: any) => `<div style="font-size: 10px; font-weight: normal; color: #555; padding-left: 10px;">+ ${m.name}</div>`).join('');
+        modifiersHtml = item.modifiers.map((m: any) => `<div style="font-size: 10px; font-weight: normal; color: #555; padding-left: 10px;">+ ${escapeHtml(m.name)}</div>`).join('');
       }
       let notesHtml = '';
       if (item.notes) {
-        notesHtml = `<div style="font-size: 10px; font-weight: bold; color: #d32f2f; padding-left: 10px;">* Note: ${item.notes}</div>`;
+        notesHtml = `<div style="font-size: 10px; font-weight: bold; color: #d32f2f; padding-left: 10px;">* Note: ${escapeHtml(item.notes)}</div>`;
       }
       return `
       <tr>
@@ -512,7 +542,7 @@ const POSInterface: React.FC = () => {
     printWindow.document.write(`
       <html>
         <head>
-          <title>Print KOT - ${kotData.kotNo}</title>
+          <title>Print KOT - ${escapeHtml(kotData.kotNo)}</title>
           <style>
             @page { margin: 0; size: 80mm auto; }
             body { 
@@ -541,11 +571,11 @@ const POSInterface: React.FC = () => {
             <div class="dashed-border"></div>
           </div>
           <div style="margin-bottom: 5px; border-bottom: 1px dashed #000; padding-bottom: 5px;">
-            <div class="total-row"><span>KOT No : ${kotData.kotNo}</span></div>
-            <div class="total-row"><span>Time   : ${new Date(kotData.createdAt || Date.now()).toLocaleTimeString()}</span></div>
-            ${kotData.tableName ? `<div class="total-row"><span>Table  : ${kotData.tableName}</span></div>` : `<div class="total-row"><span>Mode   : ${kotData.orderType || 'Walk-in'}</span></div>`}
-            ${kotData.waiterName ? `<div class="total-row"><span>Waiter : ${kotData.waiterName}</span></div>` : ''}
-            ${kotData.reprintCount > 0 ? `<div class="total-row"><span class="bold">** REPRINT #${kotData.reprintCount} **</span></div>` : ''}
+            <div class="total-row"><span>KOT No : ${escapeHtml(kotData.kotNo)}</span></div>
+            <div class="total-row"><span>Time   : ${escapeHtml(new Date(kotData.createdAt || Date.now()).toLocaleTimeString())}</span></div>
+            ${kotData.tableName ? `<div class="total-row"><span>Table  : ${escapeHtml(kotData.tableName)}</span></div>` : `<div class="total-row"><span>Mode   : ${escapeHtml(kotData.orderType || 'Walk-in')}</span></div>`}
+            ${kotData.waiterName ? `<div class="total-row"><span>Waiter : ${escapeHtml(kotData.waiterName)}</span></div>` : ''}
+            ${kotData.reprintCount > 0 ? `<div class="total-row"><span class="bold">** REPRINT #${escapeHtml(kotData.reprintCount)} **</span></div>` : ''}
           </div>
           <table>
             <thead>
@@ -644,20 +674,21 @@ const POSInterface: React.FC = () => {
             var r = Math.random() * 16 | 0, v = c === 'x' ? r : (r & 0x3 | 0x8);
             return v.toString(16);
         }));
-        usePOSStore.setState({ activeOrderId: orderIdToUse });
       }
 
       // Ensure the generated ID is passed inside the order payload
       const orderPayloadWithId = { ...orderPayload, id: orderIdToUse };
 
-      // Concurrently kick off the order save in the background (heavy DB transaction)
-      const orderSavePromise = activeOrderId
-        ? api.put(`/orders/${activeOrderId}`, orderPayloadWithId)
-        : api.post('/orders', orderPayloadWithId);
+      // Save the order FIRST and await confirmation so KOTs are never orphaned on save failure
+      const orderResponse = activeOrderId
+        ? await api.put(`/orders/${activeOrderId}`, orderPayloadWithId)
+        : await api.post('/orders', orderPayloadWithId);
+      const savedOrderId = orderResponse.data?.id || orderIdToUse;
+      usePOSStore.setState({ activeOrderId: savedOrderId });
 
-      // Instantly generate KOT (very fast database insertion)
+      // Generate KOT only after order persistence succeeds
       const kotResponse = await api.post('/kots', {
-        orderId: orderIdToUse,
+        orderId: savedOrderId,
         tableId,
         tableName,
         waiterName,
@@ -667,8 +698,25 @@ const POSInterface: React.FC = () => {
       });
       setCancellationReasons({});
 
+      // Update originalQuantity on cart items so subsequent edits track sent KOT quantities accurately
+      const sentQtyByLineId: Record<string, number> = {};
+      cart.forEach((item) => {
+        sentQtyByLineId[item.cartLineId || item.id] = item.quantity;
+      });
+      usePOSStore.setState((state: any) => ({
+        cart: state.cart.map((c: any) => {
+          const key = c.cartLineId || c.id;
+          return sentQtyByLineId[key] !== undefined
+            ? { ...c, originalQuantity: sentQtyByLineId[key] }
+            : c;
+        })
+      }));
+
       console.log('KOT response:', kotResponse.data);
       const { kot, cancelKot } = kotResponse.data;
+      if (kot) {
+        setKotCount((prev) => prev + 1);
+      }
 
       // Print KOT (Bluetooth or fallback to System Browser printer)
       if (isConnected && print) {
@@ -691,14 +739,7 @@ const POSInterface: React.FC = () => {
         if (cancelKot) handleSystemKotPrint(cancelKot);
       }
 
-      // Handle order sync completion & refresh tables in background
-      orderSavePromise
-        .then(() => {
-          fetchTables(); // Refresh floor status
-        })
-        .catch(err => {
-          console.error('Background order sync failed:', err);
-        });
+      fetchTables(); // Refresh floor status
 
       alert('KOT sent to kitchen successfully!');
     } catch (error: any) {
@@ -1069,7 +1110,7 @@ const POSInterface: React.FC = () => {
                                type="number"
                                className="w-16 bg-white border border-slate-200 rounded px-1 py-0.5 font-bold text-slate-800 focus:ring-1 focus:ring-brand-primary outline-none text-base"
                                value={item.sellingPrice === 0 ? '' : item.sellingPrice}
-                               onChange={(e) => updatePrice(item.id, parseFloat(e.target.value) || 0)}
+                               onChange={(e) => updatePrice(item.cartLineId || item.id, parseFloat(e.target.value) || 0)}
                                onClick={(e) => e.currentTarget.select()}
                              />
                            </div>
@@ -1085,7 +1126,11 @@ const POSInterface: React.FC = () => {
                       <div className="flex items-center bg-slate-100 rounded-lg p-0.5 md:p-1">
                         <button 
                           onClick={() => {
-                            handleUpdateQuantity(item, Math.max(1, item.quantity - 1));
+                            if (item.quantity > 1) {
+                              handleUpdateQuantity(item, item.quantity - 1);
+                            } else {
+                              handleRemoveFromCart(item);
+                            }
                           }}
                           className="w-6 md:w-8 h-6 md:h-8 flex items-center justify-center rounded-md hover:bg-white hover:shadow-sm text-slate-500"
                         >
@@ -1224,7 +1269,7 @@ const POSInterface: React.FC = () => {
                               <button
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  removeFromCart(item);
+                                  handleRemoveFromCart(item);
                                 }}
                                 className="text-slate-500 hover:text-red-400 p-0.5 transition-colors opacity-0 group-hover/item:opacity-100"
                                 title="Remove item"
@@ -1333,9 +1378,10 @@ const POSInterface: React.FC = () => {
         />
       )}
 
-      {isPreviewOpen && (
+      {(pendingBill || isPreviewOpen) && (
         <ReceiptPreview 
-          order={recentOrder} 
+          pending={!!pendingBill}
+          order={pendingBill || recentOrder}
           onClose={() => setIsPreviewOpen(false)} 
         />
       )}
@@ -1353,8 +1399,6 @@ const POSInterface: React.FC = () => {
       {isRedeemModalOpen && (
         <RedeemPointsModal onClose={() => setIsRedeemModalOpen(false)} />
       )}
-
-      <InstallPrompt />
 
       {/* Customization Modal */}
       {customizingProduct && (
@@ -1374,7 +1418,7 @@ const POSInterface: React.FC = () => {
               {/* Product Type Tag (Veg/Non-Veg) */}
               <div className="flex gap-2">
                 <span className={`px-2 py-0.5 rounded text-[10px] font-black tracking-widest ${
-                  customizingProduct.foodType === 'NON_VEG' ? 'bg-red-50 text-red-600 border border-red-200' :
+                  customizingProduct.foodType === 'NON-VEG' ? 'bg-red-50 text-red-600 border border-red-200' :
                   customizingProduct.foodType === 'EGG' ? 'bg-amber-50 text-amber-600 border border-amber-200' :
                   'bg-emerald-50 text-emerald-600 border border-emerald-200'
                 }`}>
@@ -1557,7 +1601,7 @@ const POSInterface: React.FC = () => {
                           >
                             <span className="text-lg font-black">{table.number}</span>
                             <span className="text-[9px] uppercase tracking-wider opacity-60">
-                              {isOccupied ? `₹${table.runningOrderAmount.toFixed(0)}` : `${table.capacity} Pax`}
+                              {isOccupied ? `₹${table.runningOrderAmount?.toFixed(0) ?? '0'}` : `${table.capacity} Pax`}
                             </span>
                           </button>
                         );
