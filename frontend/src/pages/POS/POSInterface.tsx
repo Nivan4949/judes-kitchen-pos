@@ -1,4 +1,4 @@
-import { processSyncQueue } from '../../utils/syncQueue';
+import { addToSyncQueue, processSyncQueue } from '../../utils/syncQueue';
 import React, { useState, useEffect, ChangeEvent, useRef } from 'react';
 import { Search, ShoppingCart, User, CreditCard, Trash2, Plus, Minus, Scan, Maximize, Minimize, Camera, Wifi, WifiOff, X, LayoutGrid, Printer, CheckCircle, Smartphone, Battery, ChevronRight, ChevronUp, ChevronDown, Clock, Star, Users, HandCoins, Bluetooth, BluetoothOff, RefreshCw } from 'lucide-react';
 import { Html5QrcodeScanner } from 'html5-qrcode';
@@ -402,7 +402,7 @@ const POSInterface: React.FC = () => {
     
     const orderData: any = {
       id: activeOrderId || pendingOrderRef.current!.id,
-      invoiceNo: activeOrderId ? undefined : pendingOrderRef.current!.invoiceNo,
+      invoiceNo: undefined, // Let server assign atomic sequential invoiceNo (multi-device safe)
       orderItems: cart.map((item: any, index: number) => ({
         productId: item.id,
         name: item.name,
@@ -446,71 +446,65 @@ const POSInterface: React.FC = () => {
       deliveryCharge: deliveryCharge
     };
 
-    try {
-      setIsSyncing(true);
-      previewDismissedRef.current = false;
-      setPreviewDismissed(false);
+    const currentActiveOrderId = activeOrderId;
+    const currentOrderType = orderType;
 
-      setPendingBill({ ...orderData, invoiceNo: 'Pending confirmation' });
-      // Persist directly to Supabase via API
-      let confirmedOrder;
-      try {
-        const response = activeOrderId
-          ? await api.put(`/orders/${activeOrderId}`, { ...orderData, status: 'COMPLETED' })
-          : await api.post('/orders', orderData, { headers: { 'x-terminal-id': 'T1' } });
-        confirmedOrder = response.data;
-      } catch (requestError: any) {
-        if (requestError.response) throw requestError;
-        // A lost reply can follow a successful commit. Check before offering a retry.
-        const lookup = await api.get(`/orders/${orderData.id}`).catch(() => null);
-        if (lookup?.data?.id !== orderData.id || (activeOrderId && lookup.data.status !== 'COMPLETED')) {
-          throw new Error('Sale confirmation unavailable. Keep this checkout open, reconnect, and check the bill in order history before retrying.');
-        }
-        confirmedOrder = lookup.data;
-      }
-      setPendingBill(null);
-      pendingOrderRef.current = null;
-      setRecentOrder(confirmedOrder);
-      clearCart();
-      setIsPaymentModalOpen(false);
-      if (!previewDismissedRef.current) {
-        setIsPreviewOpen(true);
-      }
+    // 1. Instant UI transition: clear cart, close payment modal, show receipt immediately
+    pendingOrderRef.current = null;
+    previewDismissedRef.current = false;
+    setPreviewDismissed(false);
+    setPendingBill(null);
+    setRecentOrder({ ...orderData, invoiceNo: currentActiveOrderId ? (orderData.invoiceNo || 'Updated') : 'Saving...' });
+    clearCart();
+    setIsPaymentModalOpen(false);
+    setIsPreviewOpen(true);
+    setIsSyncing(false);
 
-      // Update product stock locally in state without reloading all products (avoids 3.2MB fetch + spinner)
-      const deductedByProduct: Record<string, number> = {};
-      for (const item of orderData.orderItems) {
-        deductedByProduct[item.productId] = (deductedByProduct[item.productId] || 0) + (Number(item.quantity) || 0);
-      }
-      setAllProducts((prev) => {
-        const updated = prev.map((p) =>
-          deductedByProduct[p.id]
-            ? { ...p, stockQuantity: (Number(p.stockQuantity) || 0) - deductedByProduct[p.id] }
-            : p
-        );
-        applyFilters(search, selectedCategoryId, updated);
-        return updated;
-      });
-
-      // Silent WhatsApp dispatch after successful creation
-      if (confirmedOrder.customer?.phone) {
-        api.post('/orders/share-whatsapp', { 
-            orderId: confirmedOrder.id || confirmedOrder.invoiceNo, 
-            phone: confirmedOrder.customer.phone 
-        }).catch(err => console.error('Silent WhatsApp dispatch failed:', err));
-      }
-
-      // Only refresh tables when a Dine-in order was placed/settled
-      if (orderType === 'Dine-in') {
-        fetchTables();
-      }
-    } catch (error: any) {
-      setPendingBill(null);
-      console.error('Checkout error on Supabase:', error);
-      alert(error.response?.data?.error || error.message || 'Failed to complete order on database.');
-    } finally {
-      setIsSyncing(false);
+    // 2. Update product stock locally in state immediately (avoids 3.2MB reload)
+    const deductedByProduct: Record<string, number> = {};
+    for (const item of orderData.orderItems) {
+      deductedByProduct[item.productId] = (deductedByProduct[item.productId] || 0) + (Number(item.quantity) || 0);
     }
+    setAllProducts((prev) => {
+      const updated = prev.map((p) =>
+        deductedByProduct[p.id]
+          ? { ...p, stockQuantity: (Number(p.stockQuantity) || 0) - deductedByProduct[p.id] }
+          : p
+      );
+      applyFilters(search, selectedCategoryId, updated);
+      return updated;
+    });
+
+    // 3. Persist to Supabase in the background with offlineDB retry fallback
+    (async () => {
+      try {
+        const response = currentActiveOrderId
+          ? await api.put(`/orders/${currentActiveOrderId}`, { ...orderData, status: 'COMPLETED' })
+          : await api.post('/orders', orderData, { headers: { 'x-terminal-id': 'T1' } });
+        const confirmedOrder = response.data;
+
+        // If the receipt preview is still open for this order, update it with the confirmed invoiceNo
+        setRecentOrder((prev: any) => (prev && prev.id === confirmedOrder.id ? confirmedOrder : prev));
+
+        if (confirmedOrder.customer?.phone) {
+          api.post('/orders/share-whatsapp', {
+            orderId: confirmedOrder.id || confirmedOrder.invoiceNo,
+            phone: confirmedOrder.customer.phone
+          }).catch(err => console.error('Silent WhatsApp dispatch failed:', err));
+        }
+
+        if (currentOrderType === 'Dine-in') {
+          fetchTables();
+        }
+      } catch (err) {
+        console.error('Background order save failed; queuing in offlineDB for retry:', err);
+        if (!currentActiveOrderId) {
+          await addToSyncQueue('CREATE_ORDER', orderData).catch(() => {});
+        } else {
+          alert('Network error updating dine-in order. Please check order status before retrying.');
+        }
+      }
+    })();
   };
 
   const handleSystemKotPrint = (kotData: any) => {
