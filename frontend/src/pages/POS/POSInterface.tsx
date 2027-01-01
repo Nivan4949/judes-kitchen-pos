@@ -64,6 +64,8 @@ const POSInterface: React.FC = () => {
   const [recentOrder, setRecentOrder] = useState<any>(null);
   const [pendingBill, setPendingBill] = useState<any>(null);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const [previewDismissed, setPreviewDismissed] = useState(false);
+  const previewDismissedRef = useRef(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showScanner, setShowScanner] = useState(false);
   const [isCustomerModalOpen, setIsCustomerModalOpen] = useState(false);
@@ -446,6 +448,8 @@ const POSInterface: React.FC = () => {
 
     try {
       setIsSyncing(true);
+      previewDismissedRef.current = false;
+      setPreviewDismissed(false);
 
       setPendingBill({ ...orderData, invoiceNo: 'Pending confirmation' });
       // Persist directly to Supabase via API
@@ -469,7 +473,9 @@ const POSInterface: React.FC = () => {
       setRecentOrder(confirmedOrder);
       clearCart();
       setIsPaymentModalOpen(false);
-      setIsPreviewOpen(true);
+      if (!previewDismissedRef.current) {
+        setIsPreviewOpen(true);
+      }
 
       // Update product stock locally in state without reloading all products (avoids 3.2MB fetch + spinner)
       const deductedByProduct: Record<string, number> = {};
@@ -1378,11 +1384,15 @@ const POSInterface: React.FC = () => {
         />
       )}
 
-      {(pendingBill || isPreviewOpen) && (
+      {!previewDismissed && (pendingBill || isPreviewOpen) && (
         <ReceiptPreview 
           pending={!!pendingBill}
           order={pendingBill || recentOrder}
-          onClose={() => setIsPreviewOpen(false)} 
+          onClose={() => {
+            previewDismissedRef.current = true;
+            setPreviewDismissed(true);
+            setIsPreviewOpen(false);
+          }} 
         />
       )}
 
